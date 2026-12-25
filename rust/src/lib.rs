@@ -165,6 +165,26 @@ pub fn own_path(next: &str) -> &str {
 mod tests {
     use super::*;
 
+    /// Servers run on several threads; that this compiles is the test.
+    #[test]
+    fn works_on_several_threads() {
+        fn send<T: Send>(_: T) {}
+        let provider = Provider::new(Settings {
+            issuer: "https://id.example".into(),
+            client_id: "service".into(),
+            client_secret: "geheim".into(),
+            redirect: "https://service.example/back".into(),
+        })
+        .unwrap();
+        let trip = Trip {
+            state: String::new(),
+            nonce: String::new(),
+            verifier: String::new(),
+        };
+        send(provider.begin(Wish::SignIn));
+        send(provider.finish(&trip, ""));
+    }
+
     #[test]
     fn secrets_are_not_printed() {
         let settings = Settings {

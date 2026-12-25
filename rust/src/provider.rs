@@ -239,8 +239,10 @@ impl Provider {
         )
     }
 
-    /// The code for an ID token.
-    async fn redeem(&self, about: &About, code: &str, trip: &Trip) -> Result<String, Refusal> {
+    /// The request that turns the code into an ID token. Not async: the
+    /// serializer is not Send, and across an await it would keep every server on
+    /// several threads from using this.
+    fn redemption(&self, about: &About, code: &str, trip: &Trip) -> RequestBuilder {
         let (id, secret) = (&self.settings.client_id, &self.settings.client_secret.0);
         let mut form = form_urlencoded::Serializer::new(String::new());
         form.append_pair("grant_type", "authorization_code")
@@ -256,9 +258,14 @@ impl Provider {
             form.append_pair("client_id", id)
                 .append_pair("client_secret", secret);
         }
-        let request = request
+        request
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(form.finish());
+            .body(form.finish())
+    }
+
+    /// The code for an ID token.
+    async fn redeem(&self, about: &About, code: &str, trip: &Trip) -> Result<String, Refusal> {
+        let request = self.redemption(about, code, trip);
         let (status, body) = self.call(request).await?;
         let body: Value = serde_json::from_slice(&body).unwrap_or_default();
         if !status.is_success() {
