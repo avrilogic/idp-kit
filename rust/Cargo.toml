@@ -1,6 +1,9 @@
+[workspace]
+members = ["against-cedar", "rights"]
+
 [package]
 name = "idp-kit"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Signs people in, and up, with an OpenID Connect provider: the protocol, and nothing about accounts, pages or databases"
@@ -21,6 +24,7 @@ testing = ["dep:aws-lc-rs", "dep:axum", "tokio/net", "tokio/rt"]
 
 [dependencies]
 base64 = "0.23"
+idp-rights = { version = "0.2.0", path = "rights", registry = "gitea" }
 # TLS and signatures on the same aws-lc-rs: no OpenSSL, one set of cryptography.
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 rand = "0.10"
@@ -35,6 +39,7 @@ aws-lc-rs = { version = "1.20", optional = true }
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }
 
 [dev-dependencies]
+serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 
 [[test]]

@@ -28,6 +28,7 @@
 //! ```
 
 mod provider;
+pub mod rights;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod token;

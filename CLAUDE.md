@@ -6,6 +6,9 @@ in `jean/idp`.
 ## Rules
 
 - **Go and Rust behave the same.** A change goes into both, and into `cases/`, which both test suites read. A new check begins with a case that fails.
+- **What is right is decided in one place:** `rust/rights/src/check.rs`, and the same in `go/rights/rights.go`. A change begins with a question in `cases/rights.json`; then
+  `UPDATE=1 cargo test -p against-cedar` asks Cedar about 10,000 more and writes those that Go answers (`cases/rights-by-chance.json`). `idp-rights` has no
+  dependencies: idp's core uses it.
 - The kit knows the protocol. No accounts, cookies, pages, stores or settings from the environment: that is where projects differ.
 - Few dependencies: `go-jose` in Go, `reqwest` and `jsonwebtoken` in Rust. Look up the newest version before adding or raising one.
 - Secrets cannot be printed; a type that holds one gets a test.
@@ -17,7 +20,7 @@ in `jean/idp`.
 
 ```sh
 cd go && gofmt -l . && go vet ./... && go test -count=1 ./...
-cd rust && cargo fmt --check && cargo clippy --all-features --all-targets -- -D warnings && cargo test --all-features
+cd rust && cargo fmt --all --check && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features
 ```
 
 `-count=1`: Go does not notice a change in `cases/`, which is outside the module.

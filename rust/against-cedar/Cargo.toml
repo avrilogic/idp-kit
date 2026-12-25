@@ -1,0 +1,12 @@
+[package]
+name = "against-cedar"
+version = "0.0.0"
+edition = "2024"
+description = "Asks Cedar for a second opinion on idp-rights. Never published, used by nobody"
+publish = false
+
+[dev-dependencies]
+cedar-policy = "4.16"
+idp-kit = { path = ".." }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }

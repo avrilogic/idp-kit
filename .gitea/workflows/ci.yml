@@ -47,6 +47,6 @@ jobs:
       - name: Rust
         working-directory: rust
         run: |
-          cargo fmt --check
-          cargo clippy --all-features --all-targets --locked -- -D warnings
-          cargo test --all-features --locked
+          cargo fmt --all --check
+          cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
+          cargo test --workspace --all-features --locked
