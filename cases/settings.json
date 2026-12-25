@@ -1,0 +1,14 @@
+[
+  { "name": "as it should be", "wrong": "" },
+  { "name": "an issuer with a path", "issuer": "https://login.example/tenant", "wrong": "" },
+  { "name": "on this machine", "issuer": "http://localhost:8840", "redirect": "http://127.0.0.1:8820/auth/idp/callback", "wrong": "" },
+  { "name": "no issuer", "issuer": "", "wrong": "issuer" },
+  { "name": "the issuer is no address", "issuer": "id.example", "wrong": "issuer" },
+  { "name": "the issuer in the clear", "issuer": "http://id.example", "wrong": "issuer" },
+  { "name": "the issuer with a query", "issuer": "https://id.example/?a=b", "wrong": "issuer" },
+  { "name": "the issuer with a login", "issuer": "https://a:b@id.example", "wrong": "issuer" },
+  { "name": "no client id", "client_id": "", "wrong": "client id" },
+  { "name": "no secret", "client_secret": "", "wrong": "client secret" },
+  { "name": "the way back in the clear", "redirect": "http://service.example/auth/idp/callback", "wrong": "redirect" },
+  { "name": "no way back", "redirect": "", "wrong": "redirect" }
+]

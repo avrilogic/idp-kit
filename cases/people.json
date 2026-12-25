@@ -1,0 +1,11 @@
+[
+  { "name": "address confirmed", "switches": { "claims": { "sub": "1", "email": "ada@example.org", "email_verified": true, "name": "Ada" } }, "person": { "subject": "1", "email": "ada@example.org", "name": "Ada" } },
+  { "name": "address not confirmed", "switches": { "claims": { "sub": "1", "email_verified": false, "name": "Ada" } }, "person": { "subject": "1", "email": "", "name": "Ada" } },
+  { "name": "not said whether it is confirmed", "switches": { "claims": { "sub": "1", "email_verified": null, "name": "Ada" } }, "person": { "subject": "1", "email": "", "name": "Ada" } },
+  { "name": "confirmed, but as a text", "switches": { "claims": { "sub": "1", "email_verified": "true", "name": "Ada" } }, "person": { "subject": "1", "email": "", "name": "Ada" } },
+  { "name": "confirmed without an address", "switches": { "claims": { "sub": "1", "email": null, "email_verified": true, "name": "Ada" } }, "person": { "subject": "1", "email": "", "name": "Ada" } },
+  { "name": "no name", "switches": { "claims": { "sub": "1", "name": null } }, "person": { "subject": "1", "email": "ada@example.org", "name": "" } },
+  { "name": "no name, but a user name", "switches": { "claims": { "sub": "1", "name": null, "preferred_username": "ada" } }, "person": { "subject": "1", "email": "ada@example.org", "name": "ada" } },
+  { "name": "a name with line breaks", "switches": { "claims": { "sub": "1", "name": " Ada\r\nLovelace\u0007 " } }, "person": { "subject": "1", "email": "ada@example.org", "name": "AdaLovelace" } },
+  { "name": "other claims that look alike", "switches": { "claims": { "sub": "1", "Sub": "2", "EMAIL": "eve@example.org", "Name": "Eve" } }, "person": { "subject": "1", "email": "ada@example.org", "name": "Ada" } }
+]

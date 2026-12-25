@@ -1,0 +1,19 @@
+[
+  { "name": "as idp announces it", "wish": "sign_in", "prompt": null, "want": "ok" },
+  { "name": "as idp announces it", "wish": "sign_up", "prompt": "create", "want": "ok" },
+  { "name": "as idp announces it", "wish": "again", "prompt": "login", "want": "ok" },
+  { "name": "no page for new people", "wish": "sign_up", "switches": { "discovery": { "prompt_values_supported": ["none", "login"] } }, "prompt": null, "want": "ok" },
+  { "name": "as Google does", "wish": "sign_in", "switches": { "discovery": { "prompt_values_supported": null } }, "prompt": "select_account", "want": "ok" },
+  { "name": "as Google does", "wish": "sign_up", "switches": { "discovery": { "prompt_values_supported": null } }, "prompt": "select_account", "want": "ok" },
+  { "name": "as Google does", "wish": "again", "switches": { "discovery": { "prompt_values_supported": null } }, "prompt": "select_account", "want": "ok" },
+  { "name": "the secret only in the form", "switches": { "discovery": { "token_endpoint_auth_methods_supported": ["client_secret_post"] } }, "prompt": null, "want": "ok" },
+  { "name": "not said how the secret goes", "switches": { "discovery": { "token_endpoint_auth_methods_supported": null } }, "prompt": null, "want": "ok" },
+  { "name": "names another issuer", "switches": { "discovery": { "issuer": "https://evil.example" } }, "want": "unavailable" },
+  { "name": "names no issuer", "switches": { "discovery": { "issuer": null } }, "want": "unavailable" },
+  { "name": "a page in the clear", "switches": { "discovery": { "authorization_endpoint": "http://idp.example/authorize" } }, "want": "unavailable" },
+  { "name": "a page that is a script", "switches": { "discovery": { "authorization_endpoint": "javascript:alert(1)" } }, "want": "unavailable" },
+  { "name": "keys in the clear", "switches": { "discovery": { "jwks_uri": "http://idp.example/keys" } }, "want": "unavailable" },
+  { "name": "no token endpoint", "switches": { "discovery": { "token_endpoint": null } }, "want": "unavailable" },
+  { "name": "more than 1 MB", "switches": { "padding": 1100000 }, "want": "unavailable" },
+  { "name": "down", "switches": { "down": true }, "want": "unavailable" }
+]

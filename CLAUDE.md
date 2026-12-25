@@ -1,0 +1,25 @@
+# idp-kit — notes for agents
+
+What it is: [README.md](README.md). What a service has to do itself: [docu/use.md](docu/use.md). Plan and contract: `specs/009-sign-up-and-kit`
+in `jean/idp`.
+
+## Rules
+
+- **Go and Rust behave the same.** A change goes into both, and into `cases/`, which both test suites read. A new check begins with a case that fails.
+- The kit knows the protocol. No accounts, cookies, pages, stores or settings from the environment: that is where projects differ.
+- Few dependencies: `go-jose` in Go, `reqwest` and `jsonwebtoken` in Rust. Look up the newest version before adding or raising one.
+- Secrets cannot be printed; a type that holds one gets a test.
+- `Refusal.reason` may hold parts from outside: short, one line, never for the page.
+- Docs, comments and names in English. No secrets in the repo; tests make their own keys.
+- Commit and push on your own. **Publish only on Jean's word**, both together ([docu/publishing.md](docu/publishing.md)).
+
+## Checks
+
+```sh
+cd go && gofmt -l . && go vet ./... && go test -count=1 ./...
+cd rust && cargo fmt --check && cargo clippy --all-features --all-targets -- -D warnings && cargo test --all-features
+```
+
+`-count=1`: Go does not notice a change in `cases/`, which is outside the module.
+
+Rust on Windows: from PowerShell, with the MSVC toolchain (`rustup override set stable-x86_64-pc-windows-msvc` in `rust/`).

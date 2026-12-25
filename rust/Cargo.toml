@@ -1,0 +1,49 @@
+[package]
+name = "idp-kit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Signs people in, and up, with an OpenID Connect provider: the protocol, and nothing about accounts, pages or databases"
+license = "MIT"
+authors = ["Jean Avril"]
+repository = "https://code.jeanavril.com/jean/idp-kit"
+readme = "README.md"
+keywords = ["openid-connect", "oidc", "sign-in"]
+categories = ["authentication"]
+publish = ["gitea"]
+
+[lib]
+name = "idp_kit"
+
+[features]
+# A provider for tests: a real server on this machine that misbehaves on request.
+testing = ["dep:aws-lc-rs", "dep:axum", "tokio/net", "tokio/rt"]
+
+[dependencies]
+base64 = "0.23"
+# TLS and signatures on the same aws-lc-rs: no OpenSSL, one set of cryptography.
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["sync", "time"] }
+url = "2"
+
+aws-lc-rs = { version = "1.20", optional = true }
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+
+[[test]]
+name = "cases"
+required-features = ["testing"]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

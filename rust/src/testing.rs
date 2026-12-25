@@ -1,0 +1,409 @@
+//! A provider for tests: a real server on this machine. Whoever comes to its
+//! page is signed in at once, and every part of what it says can be spoiled.
+//!
+//! ```no_run
+//! # async fn example() {
+//! use idp_kit::testing::TestProvider;
+//! use idp_kit::{Provider, Wish};
+//!
+//! let there = TestProvider::start().await;
+//! let provider = Provider::new(there.settings("http://localhost/back")).unwrap();
+//! let (address, trip) = provider.begin(Wish::SignIn).await.unwrap();
+//! let query = there.visit(&address).await;
+//! assert_eq!(provider.finish(&trip, &query).await.unwrap().subject, "sub-1");
+//! # }
+//! ```
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+use axum::Router;
+use axum::extract::{RawQuery, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use jsonwebtoken::jwk::Jwk;
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use url::form_urlencoded;
+
+use crate::Settings;
+
+/// The service as the test provider knows it.
+pub const CLIENT_ID: &str = "service";
+/// Its password there.
+pub const CLIENT_SECRET: &str = "a secret: with + and % in it";
+
+/// What goes wrong. Everything can also be read from JSON, as in `cases/`.
+///
+/// The maps change what is said: `null` leaves a value out, `{"in": -300}` is
+/// the time five minutes ago, `{issuer}` and `{client}` are filled in.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Switches {
+    /// Changes the ID token: who comes, and lies about them.
+    pub claims: Map<String, Value>,
+    /// Changes what the browser is sent back with.
+    pub answer: Map<String, Value>,
+    /// Changes the description of the provider.
+    pub discovery: Map<String, Value>,
+    /// Who signs the ID token.
+    pub sign: Sign,
+    /// Makes the description longer by so many bytes.
+    pub padding: usize,
+    /// Answers nothing but errors.
+    pub down: bool,
+    /// What the token endpoint says instead of a token.
+    pub token_status: Option<u16>,
+}
+
+/// Who signs the ID token.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sign {
+    /// The provider, with its published key.
+    #[default]
+    Right,
+    /// Nobody: `alg` is `none`.
+    None,
+    /// Whoever knows the service's own secret.
+    Secret,
+    /// A key that is not published.
+    Unpublished,
+    /// A stranger, under the name of the published key.
+    Stranger,
+    /// There is no ID token.
+    Missing,
+}
+
+struct Key {
+    name: String,
+    private: EncodingKey,
+}
+
+impl Key {
+    fn new(name: String) -> Key {
+        let pair = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).expect("a key");
+        let pair = pair.to_pkcs8v1().expect("a key");
+        Key {
+            name,
+            private: EncodingKey::from_ec_der(pair.as_ref()),
+        }
+    }
+
+    fn sign(&self, claims: &Value) -> String {
+        let mut header = Header::new(Algorithm::ES256);
+        header.kid = Some(self.name.clone());
+        jsonwebtoken::encode(&header, claims, &self.private).expect("a token")
+    }
+
+    fn public(&self) -> Value {
+        let mut jwk = Jwk::from_encoding_key(&self.private, Algorithm::ES256).expect("a key");
+        jwk.common.key_id = Some(self.name.clone());
+        serde_json::to_value(jwk).expect("a key")
+    }
+}
+
+struct Shared {
+    issuer: String,
+    switches: Switches,
+    key: Key,
+    stranger: Key,
+    codes: HashMap<String, HashMap<String, String>>,
+    asked: HashMap<&'static str, usize>,
+    counter: usize,
+}
+
+type Common = Arc<Mutex<Shared>>;
+
+/// The provider; it stops when this is dropped.
+pub struct TestProvider {
+    shared: Common,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TestProvider {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl TestProvider {
+    /// Starts it on a free port.
+    pub async fn start() -> TestProvider {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        let listener = listener.expect("a free port");
+        let port = listener.local_addr().expect("an address").port();
+        let key = Key::new("k1".into());
+        let shared = Arc::new(Mutex::new(Shared {
+            issuer: format!("http://127.0.0.1:{port}"),
+            switches: Switches::default(),
+            stranger: Key::new(key.name.clone()),
+            key,
+            codes: HashMap::new(),
+            asked: HashMap::new(),
+            counter: 1,
+        }));
+        let app = Router::new()
+            .route("/.well-known/openid-configuration", get(describe))
+            .route("/keys", get(keys))
+            .route("/authorize", get(authorize))
+            .route("/token", post(token))
+            .with_state(shared.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("a server");
+        });
+        TestProvider { shared, server }
+    }
+
+    fn shared(&self) -> MutexGuard<'_, Shared> {
+        self.shared.lock().expect("nobody panics here")
+    }
+
+    /// Settings of a service that uses it.
+    pub fn settings(&self, redirect: &str) -> Settings {
+        Settings {
+            issuer: self.shared().issuer.clone(),
+            client_id: CLIENT_ID.into(),
+            client_secret: CLIENT_SECRET.into(),
+            redirect: redirect.into(),
+        }
+    }
+
+    /// What goes wrong from now on, instead of what did before.
+    pub fn set(&self, switches: Switches) {
+        self.shared().switches = switches;
+    }
+
+    /// Signs with a new key from now on and publishes that one alone.
+    pub fn change_key(&self) {
+        let mut shared = self.shared();
+        shared.counter += 1;
+        shared.key = Key::new(format!("k{}", shared.counter));
+    }
+
+    /// How often `/token`, `/keys` or the description was asked for.
+    pub fn asked(&self, path: &str) -> usize {
+        self.shared().asked.get(path).copied().unwrap_or_default()
+    }
+
+    /// Does what a browser does at `address`, and returns the query it comes
+    /// back to the service with.
+    pub async fn visit(&self, address: &str) -> String {
+        let browser = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build();
+        let answer = browser.expect("a browser").get(address).send().await;
+        let answer = answer.expect("the provider's page");
+        let back = answer.headers()[header::LOCATION].to_str().expect("a text");
+        back.split_once('?').expect("a query").1.to_owned()
+    }
+}
+
+fn now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.expect("a clock").as_secs() as i64
+}
+
+impl Shared {
+    fn count(&mut self, path: &'static str) {
+        *self.asked.entry(path).or_default() += 1;
+    }
+
+    fn change(&self, said: &mut Map<String, Value>, changes: &Map<String, Value>) {
+        for (name, change) in changes {
+            match change {
+                Value::Null => said.remove(name),
+                Value::Object(o) if o.contains_key("in") => {
+                    let seconds = o["in"].as_i64().expect("seconds");
+                    said.insert(name.clone(), json!(now() + seconds))
+                }
+                other => said.insert(name.clone(), self.fill(other)),
+            };
+        }
+    }
+
+    fn fill(&self, value: &Value) -> Value {
+        match value {
+            Value::String(s) => json!(
+                s.replace("{issuer}", &self.issuer)
+                    .replace("{client}", CLIENT_ID)
+            ),
+            Value::Array(list) => list.iter().map(|v| self.fill(v)).collect(),
+            other => other.clone(),
+        }
+    }
+}
+
+fn say(status: StatusCode, body: &Value) -> Response {
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    (status, json, body.to_string()).into_response()
+}
+
+fn pairs(text: &str) -> HashMap<String, String> {
+    form_urlencoded::parse(text.as_bytes())
+        .into_owned()
+        .collect()
+}
+
+async fn describe(State(shared): State<Common>) -> Response {
+    let mut shared = shared.lock().expect("nobody panics here");
+    shared.count("/.well-known/openid-configuration");
+    if shared.switches.down {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let i = &shared.issuer;
+    let mut about = json!({
+        "issuer": i,
+        "authorization_endpoint": format!("{i}/authorize"),
+        "token_endpoint": format!("{i}/token"),
+        "jwks_uri": format!("{i}/keys"),
+        "response_types_supported": ["code"],
+        "id_token_signing_alg_values_supported": ["ES256"],
+        "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+        "authorization_response_iss_parameter_supported": true,
+        "prompt_values_supported": ["none", "login", "select_account", "create"],
+    });
+    let said = about.as_object_mut().expect("an object");
+    shared.change(said, &shared.switches.discovery);
+    if shared.switches.padding > 0 {
+        said.insert("padding".into(), json!("x".repeat(shared.switches.padding)));
+    }
+    say(StatusCode::OK, &about)
+}
+
+async fn keys(State(shared): State<Common>) -> Response {
+    let mut shared = shared.lock().expect("nobody panics here");
+    shared.count("/keys");
+    if shared.switches.down {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    // One that nobody can read must not disturb the other.
+    let strange = json!({ "kty": "new", "kid": "strange" });
+    say(
+        StatusCode::OK,
+        &json!({ "keys": [strange, shared.key.public()] }),
+    )
+}
+
+async fn authorize(State(shared): State<Common>, RawQuery(query): RawQuery) -> Response {
+    let mut shared = shared.lock().expect("nobody panics here");
+    shared.count("/authorize");
+    let asked = pairs(&query.unwrap_or_default());
+    let text = |name: &str| asked.get(name).cloned().unwrap_or_default();
+    let mut back = Map::new();
+    back.insert("state".into(), json!(text("state")));
+    back.insert("iss".into(), json!(shared.issuer));
+    let fine = text("client_id") == CLIENT_ID
+        && text("response_type") == "code"
+        && text("scope").split(' ').any(|s| s == "openid")
+        && text("code_challenge_method") == "S256"
+        && !text("code_challenge").is_empty()
+        && !text("nonce").is_empty();
+    if fine {
+        shared.counter += 1;
+        let code = format!("code-{}", shared.counter);
+        back.insert("code".into(), json!(code));
+        shared.codes.insert(code, asked.clone());
+    } else {
+        back.insert("error".into(), json!("invalid_request"));
+    }
+    shared.change(&mut back, &shared.switches.answer);
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    for (name, value) in &back {
+        query.append_pair(name, value.as_str().unwrap_or_default());
+    }
+    let to = format!("{}?{}", text("redirect_uri"), query.finish());
+    (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response()
+}
+
+async fn token(State(shared): State<Common>, headers: HeaderMap, body: String) -> Response {
+    let mut shared = shared.lock().expect("nobody panics here");
+    shared.count("/token");
+    if let Some(status) = shared.switches.token_status {
+        let status = StatusCode::from_u16(status).expect("a status");
+        let elsewhere = [(header::LOCATION, format!("{}/token", shared.issuer))];
+        return (status, elsewhere).into_response();
+    }
+    let form = pairs(&body);
+    let text = |name: &str| form.get(name).cloned().unwrap_or_default();
+    let (id, secret) = basic(&headers).unwrap_or((text("client_id"), text("client_secret")));
+    let methods = shared
+        .switches
+        .discovery
+        .get("token_endpoint_auth_methods_supported");
+    let post_only = methods == Some(&json!(["client_secret_post"]));
+    if id != CLIENT_ID || secret != CLIENT_SECRET || (post_only && basic(&headers).is_some()) {
+        return say(
+            StatusCode::UNAUTHORIZED,
+            &json!({ "error": "invalid_client" }),
+        );
+    }
+    // A code works once.
+    let began = shared.codes.remove(&text("code")).unwrap_or_default();
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(text("code_verifier")));
+    if began.get("code_challenge") != Some(&challenge)
+        || began.get("redirect_uri") != Some(&text("redirect_uri"))
+        || text("grant_type") != "authorization_code"
+    {
+        return say(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "invalid_grant" }),
+        );
+    }
+    let mut claims = json!({
+        "iss": shared.issuer,
+        "sub": "sub-1",
+        "aud": CLIENT_ID,
+        "nonce": began["nonce"],
+        "iat": now(),
+        "exp": now() + 120,
+        "email": "ada@example.org",
+        "email_verified": true,
+        "name": "Ada",
+    });
+    let said = claims.as_object_mut().expect("an object");
+    shared.change(said, &shared.switches.claims);
+    let token = match shared.switches.sign {
+        Sign::Right => shared.key.sign(&claims),
+        Sign::Unpublished => Key::new("k0".into()).sign(&claims),
+        Sign::Stranger => {
+            shared.stranger.name = shared.key.name.clone();
+            shared.stranger.sign(&claims)
+        }
+        Sign::Secret => {
+            let key = EncodingKey::from_secret(CLIENT_SECRET.as_bytes()).expect("a key");
+            jsonwebtoken::encode(&Header::new(Algorithm::HS256), &claims, &key).expect("a token")
+        }
+        Sign::None => {
+            let part = |v: &Value| URL_SAFE_NO_PAD.encode(v.to_string());
+            format!(
+                "{}.{}.",
+                part(&json!({ "alg": "none", "typ": "JWT" })),
+                part(&claims)
+            )
+        }
+        Sign::Missing => String::new(),
+    };
+    let mut tokens = json!({ "access_token": "at", "token_type": "Bearer", "expires_in": 120 });
+    if !token.is_empty() {
+        tokens["id_token"] = json!(token);
+    }
+    say(StatusCode::OK, &tokens)
+}
+
+/// Name and password of the header, each encoded like a form (RFC 6749, 2.3.1).
+fn basic(headers: &HeaderMap) -> Option<(String, String)> {
+    let sent = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let sent = STANDARD.decode(sent.strip_prefix("Basic ")?).ok()?;
+    let sent = String::from_utf8(sent).ok()?;
+    let (id, secret) = sent.split_once(':')?;
+    let plain = |s: &str| pairs(&format!("x={s}")).remove("x");
+    Some((plain(id)?, plain(secret)?))
+}

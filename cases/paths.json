@@ -1,0 +1,18 @@
+[
+  { "next": "/", "want": "/" },
+  { "next": "/drafts?id=1#x", "want": "/drafts?id=1#x" },
+  { "next": "/a//b", "want": "/a//b" },
+  { "next": "/größe", "want": "/größe" },
+  { "next": "", "want": "/" },
+  { "next": "drafts", "want": "/" },
+  { "next": "https://evil.example", "want": "/" },
+  { "next": "javascript:alert(1)", "want": "/" },
+  { "next": "//evil.example", "want": "/" },
+  { "next": "/\\evil.example", "want": "/" },
+  { "next": "/a\\..\\\\evil.example", "want": "/" },
+  { "next": "/\t/evil.example", "want": "/" },
+  { "next": "/\n/evil.example", "want": "/" },
+  { "next": "/\r/evil.example", "want": "/" },
+  { "next": "\t//evil.example", "want": "/" },
+  { "next": "/\u0085/evil.example", "want": "/" }
+]

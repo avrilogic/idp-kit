@@ -1,0 +1,20 @@
+[
+  { "name": "iss: another provider", "switches": { "answer": { "iss": "https://evil.example" } }, "want": "invalid" },
+  { "name": "iss: missing though announced", "switches": { "answer": { "iss": null } }, "want": "invalid" },
+  { "name": "iss: missing and not announced", "switches": { "answer": { "iss": null }, "discovery": { "authorization_response_iss_parameter_supported": null } }, "want": "ok" },
+  { "name": "iss: wrong and not announced", "switches": { "answer": { "iss": "https://evil.example" }, "discovery": { "authorization_response_iss_parameter_supported": null } }, "want": "invalid" },
+  { "name": "state: another one", "switches": { "answer": { "state": "another" } }, "want": "invalid" },
+  { "name": "state: missing", "switches": { "answer": { "state": null } }, "want": "invalid" },
+  { "name": "code: missing", "switches": { "answer": { "code": null } }, "want": "invalid" },
+  { "name": "code: empty", "switches": { "answer": { "code": "" } }, "want": "invalid" },
+  { "name": "code: made up", "switches": { "answer": { "code": "made-up" } }, "want": "invalid" },
+  { "name": "the person said no", "switches": { "answer": { "code": null, "error": "access_denied" } }, "want": "cancelled" },
+  { "name": "the person did not sign in", "switches": { "answer": { "code": null, "error": "login_required" } }, "want": "cancelled" },
+  { "name": "nobody chose an account", "switches": { "answer": { "code": null, "error": "account_selection_required" } }, "want": "cancelled" },
+  { "name": "the provider is in trouble", "switches": { "answer": { "code": null, "error": "server_error" } }, "want": "unavailable" },
+  { "name": "the provider is busy", "switches": { "answer": { "code": null, "error": "temporarily_unavailable" } }, "want": "unavailable" },
+  { "name": "our request was wrong", "switches": { "answer": { "code": null, "error": "invalid_request" } }, "want": "invalid" },
+  { "name": "a code and an error: the error counts", "switches": { "answer": { "error": "access_denied" } }, "want": "cancelled" },
+  { "name": "the token endpoint is down", "switches": { "token_status": 503 }, "want": "unavailable" },
+  { "name": "the token endpoint sends us elsewhere", "switches": { "token_status": 307 }, "want": "unavailable" }
+]
