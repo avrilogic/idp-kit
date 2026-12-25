@@ -1,0 +1,165 @@
+{
+  "about": "The guard: what a manifest must be, who decides, what is said about it, and what becomes of idp's answers",
+  "manifest": {
+    "manifest": 1,
+    "software": "field_notes",
+    "version": 12,
+    "title": "Field Notes",
+    "actions": {
+      "notebook.read": {"title": "Read notebooks", "level": "read", "on": ["notebook"]},
+      "page.edit": {"title": "Write pages", "level": "change", "on": ["page", "notebook"]},
+      "notebook.delete": {
+        "title": "Delete a notebook",
+        "help": "With all its pages. There is no way back.",
+        "level": "change",
+        "on": ["notebook"],
+        "proof": "again"
+      },
+      "everything.export": {"title": "Export everything", "level": "read", "proof": "second_factor"},
+      "people.manage": {"title": "Manage people", "level": "manage", "person_only": true}
+    },
+    "roles": {
+      "reader": {"title": "Reader", "actions": ["notebook.read"], "everyone": true},
+      "editor": {"title": "Editor", "includes": ["reader"], "actions": ["page.edit"]},
+      "admin": {
+        "title": "Administrator",
+        "help": "Looks after people.",
+        "includes": ["editor"],
+        "actions": ["notebook.delete", "everything.export", "people.manage"]
+      }
+    },
+    "things": {
+      "notebook": {"title": "Notebook"},
+      "page": {"title": "Page", "in": ["notebook"]}
+    },
+    "renamed": {"page.change": "page.edit"}
+  },
+
+  "manifests": [
+    {"says": "as it is", "at": "/version", "to": 13, "wrong": null},
+    {"says": "a field that is not known", "at": "/actions/people.manage/person_onyl", "to": true, "wrong": ""},
+    {"says": "a level that is not known", "at": "/actions/page.edit/level", "to": "look", "wrong": ""},
+    {"says": "no level", "at": "/actions/page.edit/level", "to": null, "wrong": ""},
+    {"says": "a proof that is not known", "at": "/actions/notebook.delete/proof", "to": "blood", "wrong": ""},
+    {"says": "a role without actions, not even none", "at": "/roles/editor/actions", "to": null, "wrong": ""},
+    {"says": "no roles", "at": "/roles", "to": null, "wrong": ""},
+    {"says": "another format", "at": "/manifest", "to": 2, "wrong": "manifest: /manifest: this kit reads format 1 only"},
+    {"says": "no version", "at": "/version", "to": 0, "wrong": "manifest: /version: must be a whole number from 1 on"},
+    {"says": "an action that is not there", "at": "/roles/editor/actions", "to": ["page.edit", "page.edt"], "wrong": "manifest: /roles/editor/actions/1: there is no action page.edt"},
+    {"says": "a role that is not there", "at": "/roles/editor/includes", "to": ["raeder"], "wrong": "manifest: /roles/editor/includes/0: there is no role raeder"},
+    {"says": "a circle", "at": "/roles/reader/includes", "to": ["reader"], "wrong": "manifest: /roles/reader/includes: includes itself in the end"},
+    {"says": "everyone would manage", "at": "/roles/admin/everyone", "to": true, "wrong": "manifest: /roles/admin/everyone: everything.export is too much for everyone who may use the program; /roles/admin/everyone: notebook.delete is too much for everyone who may use the program; /roles/admin/everyone: people.manage is too much for everyone who may use the program"},
+    {"says": "false is said by leaving it out", "at": "/actions/people.manage/person_only", "to": false, "wrong": "manifest: /actions/people.manage/person_only: must be true, or left out"},
+    {"says": "a thing that is not there", "at": "/actions/notebook.read/on", "to": ["shelf"], "wrong": "manifest: /actions/notebook.read/on/0: there is no thing shelf"},
+    {"says": "a thing that lies in itself", "at": "/things/notebook/in", "to": ["page"], "wrong": "manifest: /things/notebook/in: lies in itself in the end; /things/page/in: lies in itself in the end"},
+    {"says": "renamed onto nothing", "at": "/renamed/page.change", "to": "page.edt", "wrong": "manifest: /renamed/page.change: there is no action page.edt"}
+  ],
+
+  "bundle": {
+    "format": 1,
+    "program": "service",
+    "epoch": 4,
+    "version": 119,
+    "manifest": 12,
+    "fresh": {"manage": 900, "other": 86400},
+    "help": ["Ada", "Bea"],
+    "actions": {
+      "notebook.read": {"level": "read", "on": ["notebook"]},
+      "page.edit": {"level": "change", "on": ["page", "notebook"]},
+      "notebook.delete": {"level": "change", "on": ["notebook"], "proof": "again"},
+      "everything.export": {"level": "read", "proof": "second_factor"},
+      "people.manage": {"level": "manage", "person_only": true}
+    },
+    "things": {"notebook": [], "page": ["notebook"]},
+    "roles": {
+      "reader": ["notebook.read"],
+      "editor": ["notebook.read", "page.edit"],
+      "admin": ["notebook.read", "page.edit", "notebook.delete", "everything.export", "people.manage"]
+    },
+    "everyone": ["reader"],
+    "people": {
+      "ada": [{"id": "g1", "role": "admin"}],
+      "bob": [{"id": "g2", "role": "editor"}],
+      "dan": []
+    },
+    "rules": [
+      {"id": "r1", "who": "everybody", "what": {"level": "manage"}, "unless": [{"network": ["192.168.0.0/16"]}]},
+      {"id": "r2", "who": "everybody", "what": {"actions": ["everything.export"]}, "unless": [{"signed_in_with": "passkey"}]}
+    ]
+  },
+
+  "questions": [
+    {"says": "a role of the program's own", "mode": "own", "roles": ["editor"], "action": "page.edit", "thing": ["page:7", "notebook:42"], "log": "person=7 action=page.edit thing=page:7/notebook:42 answer=yes:editor"},
+    {"says": "with what it includes", "mode": "own", "roles": ["admin"], "action": "notebook.read", "thing": ["notebook:42"], "log": "person=7 action=notebook.read thing=notebook:42 answer=yes:admin"},
+    {"says": "the role for everyone", "mode": "own", "action": "notebook.read", "thing": ["notebook:42"], "log": "person=7 action=notebook.read thing=notebook:42 answer=yes:reader"},
+    {"says": "nothing said is a no", "mode": "own", "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=no:missing", "person": "This needs “Write pages”.", "json": {"code": "refused", "action": "Write pages", "help": []}},
+    {"says": "a role that the manifest does not have", "mode": "own", "roles": ["poet"], "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=no:missing", "person": "This needs “Write pages”."},
+    {"says": "an action from a role that people made in the program", "mode": "own", "roles": ["poet"], "also": ["people.manage"], "action": "people.manage", "log": "person=7 action=people.manage answer=yes:also"},
+    {"says": "a key, for what only people do", "mode": "own", "roles": ["admin"], "key": "all", "action": "people.manage", "log": "person=7 action=people.manage by=key answer=no:person_only", "person": "No key and no agent can do “Manage people”, only a person.", "json": {"code": "in_person", "action": "Manage people", "help": []}},
+    {"says": "a key for something else", "mode": "own", "roles": ["editor"], "key": ["notebook.read"], "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 by=key answer=no:key", "person": "This key was not made for “Write pages”."},
+    {"says": "a key made for it", "mode": "own", "roles": ["editor"], "key": ["page.edit"], "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 by=key answer=yes:editor"},
+    {"says": "an action that the manifest does not have", "mode": "own", "roles": ["admin"], "action": "page.print", "log": "person=7 action=page.print answer=no:unknown", "person": "You may not do this.", "logs": "asked for what the manifest does not say: person=7 action=page.print answer=no:unknown"},
+    {"says": "asked without the thing", "mode": "own", "roles": ["admin"], "action": "page.edit", "log": "person=7 action=page.edit answer=no:mistake", "person": "This needs “Write pages”.", "logs": "asked for what the manifest does not say: person=7 action=page.edit answer=no:mistake"},
+    {"says": "a proof that is not there", "mode": "own", "roles": ["admin"], "action": "notebook.delete", "thing": ["notebook:42"], "now": {"signed_in": 901}, "log": "person=7 action=notebook.delete thing=notebook:42 answer=needs:again", "person": "Sign in again for “Delete a notebook”.", "json": {"code": "again", "action": "Delete a notebook", "help": []}},
+    {"says": "and one that is", "mode": "own", "roles": ["admin"], "action": "notebook.delete", "thing": ["notebook:42"], "now": {"signed_in": 60}, "log": "person=7 action=notebook.delete thing=notebook:42 answer=yes:admin"},
+    {"says": "own: what idp gave does not matter", "mode": "own", "sub": "ada", "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=no:missing", "person": "This needs “Write pages”."},
+    {"says": "a line break in an id", "mode": "own", "id": "7\nperson=8", "action": "page.edit", "thing": ["notebook:42"], "log": "person=7person=8 action=page.edit thing=notebook:42 answer=no:missing", "person": "This needs “Write pages”."},
+
+    {"says": "idp decides for an account that is connected", "mode": "idp", "sub": "bob", "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=yes:g2 rights=4.119"},
+    {"says": "its own roles do not count then", "mode": "idp", "sub": "dan", "roles": ["admin"], "also": ["page.edit"], "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=no:missing rights=4.119", "person": "This needs “Write pages”. Ada or Bea can help.", "json": {"code": "refused", "action": "Write pages", "help": ["Ada", "Bea"]}},
+    {"says": "and they do for one that is not", "mode": "idp", "roles": ["editor"], "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=yes:editor"},
+    {"says": "somebody whom idp does not let in", "mode": "idp", "sub": "eve", "roles": ["admin"], "action": "notebook.read", "thing": ["notebook:42"], "log": "person=7 action=notebook.read thing=notebook:42 answer=no:not_let_in rights=4.119", "person": "This needs “Read notebooks”. Ada or Bea can help."},
+    {"says": "a rule is in the log, and the person reads nothing of it", "mode": "idp", "sub": "ada", "action": "people.manage", "now": {"from": "203.0.113.7"}, "log": "person=7 action=people.manage answer=no:rule:r1 rights=4.119", "person": "This needs “Manage people”. Ada or Bea can help.", "json": {"code": "refused", "action": "Manage people", "help": ["Ada", "Bea"]}},
+    {"says": "a rule that is satisfied", "mode": "idp", "sub": "ada", "action": "people.manage", "now": {"from": "192.168.10.4"}, "log": "person=7 action=people.manage answer=yes:g1 rights=4.119"},
+    {"says": "a rule that a passkey satisfies", "mode": "idp", "sub": "ada", "action": "everything.export", "now": {"signed_in": 60, "with": "second_factor"}, "log": "person=7 action=everything.export answer=needs:passkey:r2 rights=4.119", "person": "Sign in again with a passkey for “Export everything”."},
+    {"says": "a key of a person at idp", "mode": "idp", "sub": "ada", "key": "all", "action": "people.manage", "now": {"from": "192.168.10.4"}, "log": "person=7 action=people.manage by=key answer=no:person_only rights=4.119", "person": "No key and no agent can do “Manage people”, only a person."},
+    {"says": "after 15 minutes without idp nobody manages", "mode": "idp", "sub": "ada", "heard": 1000, "action": "people.manage", "now": {"from": "192.168.10.4"}, "log": "person=7 action=people.manage answer=no:away rights=4.119", "person": "Rights cannot be checked at the moment. Try again later.", "json": {"code": "away", "action": "Manage people", "help": []}},
+    {"says": "and the rest goes on", "mode": "idp", "sub": "bob", "heard": 1000, "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=yes:g2 rights=4.119"},
+    {"says": "after a day nothing does", "mode": "idp", "sub": "bob", "heard": 90000, "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=no:away rights=4.119", "person": "Rights cannot be checked at the moment. Try again later."},
+    {"says": "the clock was set back: the copy counts as old", "mode": "idp", "sub": "bob", "heard": -1000, "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=no:away rights=4.119", "person": "Rights cannot be checked at the moment. Try again later."},
+    {"says": "set right by a moment: it does not", "mode": "idp", "sub": "bob", "heard": -20, "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=yes:g2 rights=4.119"},
+
+    {"says": "compare: both say the same", "mode": "compare", "sub": "bob", "roles": ["editor"], "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=yes:editor"},
+    {"says": "compare: idp gives less. The program's own decide, and the log says it", "mode": "compare", "sub": "dan", "roles": ["editor"], "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=yes:editor", "logs": "idp would answer differently: person=7 action=page.edit thing=notebook:42 answer=no:missing rights=4.119 own=yes:editor"},
+    {"says": "compare: idp gives more", "mode": "compare", "sub": "bob", "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=no:missing", "person": "This needs “Write pages”.", "logs": "idp would answer differently: person=7 action=page.edit thing=notebook:42 answer=yes:g2 rights=4.119 own=no:missing"},
+    {"says": "compare: idp asks for a passkey, the program for a second factor", "mode": "compare", "sub": "ada", "roles": ["admin"], "action": "everything.export", "log": "person=7 action=everything.export answer=needs:second_factor", "person": "Sign in again with a second factor for “Export everything”.", "logs": "idp would answer differently: person=7 action=everything.export answer=needs:passkey:r2 rights=4.119 own=needs:second_factor"},
+    {"says": "compare: both say no, for other reasons", "mode": "compare", "sub": "eve", "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=no:missing", "person": "This needs “Write pages”."},
+    {"says": "compare: an account that is not connected", "mode": "compare", "roles": ["editor"], "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=yes:editor"},
+    {"says": "compare: a copy that is too old says nothing about rights", "mode": "compare", "sub": "bob", "heard": 90000, "roles": ["editor"], "action": "page.edit", "thing": ["notebook:42"], "log": "person=7 action=page.edit thing=notebook:42 answer=yes:editor"}
+  ],
+
+  "answers_about": "Bob is an editor, rights 1.2. Then something goes wrong, and Bob is let in no more, which are rights 1.3",
+  "answers": [
+    {"says": "nothing goes wrong", "switches": {}, "log": "rights 1.3 are here", "taken": true},
+    {"says": "a slow answer", "switches": {"slow": 1500}, "log": "rights 1.3 are here", "taken": true},
+    {"says": "older ones", "switches": {"rights": {"version": 1}}, "log": "no news about rights: rights 1.1 are older than ours, 1.2", "taken": false},
+    {"says": "from an older life of idp", "switches": {"rights": {"epoch": 0, "version": 99}}, "log": "no news about rights: rights 0.99 are older than ours, 1.2", "taken": false},
+    {"says": "a field that is not known", "switches": {"rights": {"news": 1}}, "log": "no news about rights: rights that this kit cannot read: ", "taken": false},
+    {"says": "a condition that is not known", "switches": {"rights": {"rules": [{"id": "r1", "who": "everybody", "what": {"level": "manage"}, "unless": [{"weather": "sunny"}]}]}}, "log": "no news about rights: rights that this kit cannot read: ", "taken": false},
+    {"says": "something is missing", "switches": {"rights": {"fresh": null}}, "log": "no news about rights: rights that this kit cannot read: ", "taken": false},
+    {"says": "a newer format", "switches": {"rights": {"format": 2}}, "log": "no news about rights: rights that this kit cannot read: format 2 is not known", "taken": false},
+    {"says": "another program's", "switches": {"rights": {"program": "other"}}, "log": "no news about rights: rights for another program, \"other\"", "taken": false},
+    {"says": "words", "switches": {"rights_says": {"status": 200, "body": "sorry"}}, "log": "no news about rights: rights that this kit cannot read: ", "taken": false},
+    {"says": "nothing but errors", "switches": {"down": true}, "log": "no news about rights: idp says 502", "taken": false},
+    {"says": "the key is no longer right", "switches": {"rights_says": {"status": 401, "body": {"error": "invalid_client"}}}, "log": "no news about rights: idp says 401, invalid_client", "taken": false},
+    {"says": "the manifest is gone", "switches": {"rights_says": {"status": 404, "body": {"error": "no manifest is accepted yet"}}}, "log": "no news about rights: idp says 404, no manifest is accepted yet", "taken": false},
+    {"says": "too many wait", "switches": {"rights_says": {"status": 429, "body": {"error": "too many of this program wait already"}}}, "log": "no news about rights: idp says 429, too many of this program wait already", "taken": false},
+    {"says": "idp writes something newer", "switches": {"rights_says": {"status": 400, "body": {"error": "invalid_request", "error_description": "idp writes a newer format"}}}, "log": "no news about rights: idp says 400, invalid_request, idp writes a newer format", "taken": false},
+    {"says": "nothing newer, but than what?", "switches": {"rights_says": {"status": 204}}, "log": "no news about rights: nothing newer than \"\", and ours are 1.2", "taken": false}
+  ],
+
+  "manifest_answers": [
+    {"says": "it counts", "switches": {}, "log": "manifest: version 12 counts", "again": false},
+    {"says": "it gives somebody more", "switches": {"manifest_says": {"status": 200, "body": {"state": "waiting", "version": 12, "accepted": 11}}}, "log": "manifest: version 12 waits for an administrator of idp, 11 goes on", "again": false},
+    {"says": "the first one gives somebody something", "switches": {"manifest_says": {"status": 200, "body": {"state": "waiting", "version": 12}}}, "log": "manifest: version 12 waits for an administrator of idp", "again": false},
+    {"says": "an older image", "switches": {"manifest_says": {"status": 200, "body": {"state": "older", "version": 12, "accepted": 13}}}, "log": "manifest: version 12 is older than 13, which goes on", "again": false},
+    {"says": "a state that is not known", "switches": {"manifest_says": {"status": 200, "body": {"state": "liked", "version": 12}}}, "log": "manifest: idp says something that this kit does not know", "again": false},
+    {"says": "changed, and the version is the same", "switches": {"manifest_says": {"status": 409, "body": {"error": "same version, other content"}}}, "log": "manifest: idp says 409, same version, other content", "again": false},
+    {"says": "the key of another program", "switches": {"manifest_says": {"status": 409, "body": {"error": "other software", "accepted": "wiki"}}}, "log": "manifest: idp says 409, other software, it knows wiki", "again": false},
+    {"says": "mistakes", "switches": {"manifest_says": {"status": 422, "body": {"errors": [{"at": "/things", "says": "leave it out"}, {"at": "/title", "says": "too\nlong"}]}}}, "log": "manifest: idp refuses it: /things: leave it out; /title: toolong", "again": false},
+    {"says": "a form that it cannot read", "switches": {"manifest_says": {"status": 400, "body": {"error": "invalid_request", "error_description": "manifest is missing"}}}, "log": "manifest: idp says 400, invalid_request, manifest is missing", "again": false},
+    {"says": "too much is changing", "switches": {"manifest_says": {"status": 503, "body": {"error": "rights are being changed; send it again"}}}, "log": "manifest: idp says 503, rights are being changed; send it again", "again": true},
+    {"says": "not set up yet", "switches": {"manifest_says": {"status": 401, "body": {"error": "invalid_client"}}}, "log": "manifest: idp says 401, invalid_client", "again": true},
+    {"says": "idp is away", "switches": {"down": true}, "log": "manifest: idp says 502", "again": true}
+  ]
+}

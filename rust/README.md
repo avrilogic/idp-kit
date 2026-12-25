@@ -17,5 +17,27 @@ match provider.finish(&trip, query).await {
 }
 ```
 
+What somebody may do, by roles given at idp or by the program's own:
+
+```rust,ignore
+let guard = Guard::start(include_str!("manifest.json"), settings, store).await?;
+
+let account = Account { id: "7", sub: Some(&sub), roles: &["editor"], ..Account::default() };
+let answer = guard.check(&account, "page.edit", &[], &Now::default());
+if let Some(refusal) = answer.for_person() {
+    tracing::warn!("refused: {}", answer.for_log());
+    return forbidden(refusal); // This needs “Write pages”. Ada can help.
+}
+```
+
+`Guard::own(manifest, log)` is the same without idp. The store is two functions over one row:
+
+```rust,ignore
+impl Store for Rights {
+    async fn load(&self) -> Result<Option<String>, StoreError> { … }
+    async fn save(&self, text: &str) -> Result<(), StoreError> { … }
+}
+```
+
 `reqwest` and `jsonwebtoken` on `aws-lc-rs`, no OpenSSL. Feature `testing`: a provider for tests.
 What the service has to do itself: `docu/use.md` in the repository.

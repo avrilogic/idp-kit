@@ -1,0 +1,334 @@
+package guard
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"code.jeanavril.com/jean/idp-kit/go/internal/web"
+	"code.jeanavril.com/jean/idp-kit/go/rights"
+)
+
+const (
+	// wait: so long idp may, for something new.
+	wait = 25 * time.Second
+	// maxBundle: bytes of the rights; 10,000 people are under 2 MB.
+	maxBundle = 16 << 20
+	maxAnswer = 1 << 20
+	// apart: between two questions that brought nothing, and after many failures.
+	apart       = time.Second
+	apartAtMost = 30 * time.Second
+	// keptEvery: so often the time of the last answer is kept, in seconds. After
+	// a restart the rights then look older than they are, never newer.
+	keptEvery = 60
+)
+
+// Store is one text in the program's own store, for the time without idp. What
+// stands in it is the kit's business.
+type Store interface {
+	// Load is the text that was saved last; nil: there is none yet.
+	Load(ctx context.Context) ([]byte, error)
+	// Save puts it in place of the one before.
+	Save(ctx context.Context, text []byte) error
+}
+
+type link struct {
+	*Guard
+	http                *http.Client
+	address, id, secret string
+	store               Store
+	// text holds the rights as they came, kept is when this was kept.
+	text []byte
+	kept int64
+	// said is what was logged last about the manifest.
+	said string
+}
+
+func newLink(g *Guard, s Settings, store Store) (*link, error) {
+	if err := web.Fits("address", s.Address); err != nil {
+		return nil, err
+	}
+	if err := web.Named(s.ClientID, string(s.ClientSecret)); err != nil {
+		return nil, err
+	}
+	var ca *x509.CertPool
+	if len(s.CA) > 0 {
+		ca = x509.NewCertPool()
+		if !ca.AppendCertsFromPEM(s.CA) {
+			return nil, errors.New("ca: no certificate in PEM")
+		}
+	}
+	return &link{
+		Guard: g, http: web.Client(ca), address: strings.TrimRight(s.Address, "/"),
+		id: s.ClientID, secret: string(s.ClientSecret), store: store,
+	}, nil
+}
+
+func (l *link) takeWhatWasKept(ctx context.Context) error {
+	text, err := l.store.Load(ctx)
+	if err != nil {
+		return fmt.Errorf("the store: %w", err)
+	}
+	if text == nil {
+		return nil
+	}
+	var kept struct {
+		Heard  *int64          `json:"heard"`
+		Bundle json.RawMessage `json:"bundle"`
+	}
+	bundle := &rights.Bundle{}
+	if err = json.Unmarshal(text, &kept); err == nil && kept.Heard == nil {
+		err = errors.New("something is missing")
+	}
+	if err == nil {
+		bundle, err = rights.Read(kept.Bundle)
+	}
+	if err == nil && bundle.Program != l.id {
+		err = fmt.Errorf("they are for %q", web.Clean(bundle.Program))
+	}
+	if err != nil {
+		l.log.Warn("the kept rights are no use: " + err.Error())
+		return nil
+	}
+	l.bundle, l.heard = bundle, *kept.Heard
+	l.text, l.kept = kept.Bundle, *kept.Heard
+	return nil
+}
+
+func (l *link) run(ctx context.Context) {
+	sent, failed := false, 0
+	for ctx.Err() == nil {
+		sent = sent || l.introduce(ctx)
+		// What could not be sent is sent again soon.
+		most := wait
+		if !sent {
+			most = time.Second
+		}
+		news, err := l.fetch(ctx, most)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			failed++
+			l.troubled(err.Error())
+			l.pause(ctx, failed)
+			continue
+		}
+		failed = 0
+		l.troubled("")
+		if !news {
+			sleep(ctx, apart, nil)
+		}
+	}
+}
+
+// troubled tells the log when something else is wrong than before, not each
+// time.
+func (l *link) troubled(now string) {
+	l.mu.Lock()
+	before := l.trouble
+	l.trouble = now
+	l.mu.Unlock()
+	switch now {
+	case before:
+	case "":
+		l.log.Info("idp answers about rights")
+	default:
+		l.log.Warn("no news about rights: " + now)
+	}
+}
+
+// sleep ends early when ctx does, or when somebody wants a look.
+func sleep(ctx context.Context, d time.Duration, look <-chan struct{}) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-look:
+	case <-ctx.Done():
+	}
+}
+
+// pause: 1 s, 2 s, 4 s … 30 s, and only half of that by chance: many programs
+// would come back at the same moment.
+func (l *link) pause(ctx context.Context, failed int) {
+	most := min(apart<<(min(failed, 6)-1), apartAtMost)
+	pause := time.Duration(float64(most) * (0.5 + rand.Float64()/2))
+	// Somebody whom the copy does not know makes it shorter, but does not take it
+	// away.
+	first := min(pause, apart)
+	sleep(ctx, first, nil)
+	sleep(ctx, pause-first, l.look)
+}
+
+func (l *link) ask(ctx context.Context, path string, form url.Values, patience time.Duration, most int64) (web.Answer, error) {
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, l.address+"/permissions/"+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		return web.Answer{}, err
+	}
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	web.Prove(r, l.id, l.secret)
+	return web.Call(l.http, r, most)
+}
+
+// introduce sends the manifest. True: idp has said what it thinks of it. False:
+// it has to be sent again.
+func (l *link) introduce(ctx context.Context) bool {
+	form := url.Values{"manifest": {l.manifest.text}}
+	done, trouble, text := false, true, ""
+	if answer, err := l.ask(ctx, "manifest", form, web.Patience, maxAnswer); err != nil {
+		text = err.Error()
+	} else {
+		done, trouble, text = manifestAnswer(answer)
+	}
+	if l.said != text && ctx.Err() == nil {
+		l.said = text
+		if trouble {
+			l.log.Warn("manifest: " + text)
+		} else {
+			l.log.Info("manifest: " + text)
+		}
+	}
+	return done
+}
+
+// fetch asks for the rights. True: there were newer ones. False: ours are the
+// newest.
+func (l *link) fetch(ctx context.Context, most time.Duration) (bool, error) {
+	form := url.Values{"wait": {strconv.Itoa(int(most / time.Second))}, "mode": {string(l.mode)}, "reads": {"1"}}
+	own, have := l.Bundle(), "none"
+	if own != nil {
+		have = own.At.String()
+		form.Set("have", have)
+	}
+	answer, err := l.ask(ctx, "bundle", form, most+web.Patience, maxBundle)
+	if err != nil {
+		return false, err
+	}
+	heard := clock()
+	switch answer.Status {
+	case http.StatusOK:
+		bundle, err := rights.Read(answer.Body)
+		switch {
+		case err != nil:
+			return false, fmt.Errorf("rights that this kit cannot read: %s", web.Clean(err.Error()))
+		case bundle.Program != l.id:
+			return false, fmt.Errorf("rights for another program, %q", web.Clean(bundle.Program))
+		case own != nil && bundle.At.Before(own.At):
+			return false, fmt.Errorf("rights %s are older than ours, %s", bundle.At, own.At)
+		}
+		l.text = answer.Body
+		// The store first: what is in use must still be known after a restart, or
+		// an older state could come back.
+		if err := l.keep(ctx, heard); err != nil {
+			return false, err
+		}
+		l.mu.Lock()
+		l.bundle, l.heard = bundle, heard
+		l.mu.Unlock()
+		news := own == nil || own.At != bundle.At
+		if news {
+			l.log.Info("rights " + bundle.At.String() + " are here")
+		}
+		return news, nil
+	case http.StatusNoContent:
+		if at := answer.Header.Get("Idp-Bundle"); own == nil || at != have {
+			return false, fmt.Errorf("nothing newer than %q, and ours are %s", web.Clean(at), have)
+		}
+		l.mu.Lock()
+		l.heard = heard
+		l.mu.Unlock()
+		if since := heard - l.kept; since < 0 || since >= keptEvery {
+			if err := l.keep(ctx, heard); err != nil {
+				l.log.Warn(err.Error())
+			}
+		}
+		return false, nil
+	}
+	return false, errors.New(refused(answer))
+}
+
+func (l *link) keep(ctx context.Context, heard int64) error {
+	text := fmt.Appendf(nil, `{"heard":%d,"bundle":%s}`, heard, l.text)
+	if err := l.store.Save(ctx, text); err != nil {
+		return fmt.Errorf("rights cannot be kept: %s", web.Clean(err.Error()))
+	}
+	l.kept = heard
+	return nil
+}
+
+type words struct {
+	Error       string `json:"error"`
+	Description string `json:"error_description"`
+	Accepted    any    `json:"accepted"`
+	State       string `json:"state"`
+	Version     int64  `json:"version"`
+	Errors      []struct {
+		At   string `json:"at"`
+		Says string `json:"says"`
+	} `json:"errors"`
+}
+
+// refused: idp says no, and why.
+func refused(answer web.Answer) string {
+	var w words
+	_ = json.Unmarshal(answer.Body, &w) // without words there is still the status
+	text := fmt.Sprintf("idp says %d", answer.Status)
+	for _, part := range []string{web.Clean(w.Error), web.Clean(w.Description)} {
+		if part != "" {
+			text += ", " + part
+		}
+	}
+	return text
+}
+
+// manifestAnswer says whether it was an answer to the manifest, whether it is
+// trouble, and the text.
+func manifestAnswer(answer web.Answer) (done, trouble bool, text string) {
+	var w words
+	_ = json.Unmarshal(answer.Body, &w)
+	accepted, isNumber := w.Accepted.(float64)
+	switch answer.Status {
+	case http.StatusOK:
+		switch {
+		case w.State == "accepted":
+			return true, false, fmt.Sprintf("version %d counts", w.Version)
+		case w.State == "waiting" && isNumber:
+			return true, true, fmt.Sprintf("version %d waits for an administrator of idp, %.0f goes on", w.Version, accepted)
+		case w.State == "waiting":
+			return true, true, fmt.Sprintf("version %d waits for an administrator of idp", w.Version)
+		case w.State == "older":
+			return true, false, fmt.Sprintf("version %d is older than %.0f, which goes on", w.Version, accepted)
+		}
+		return true, true, "idp says something that this kit does not know"
+	case http.StatusUnprocessableEntity:
+		var some []string
+		for _, e := range w.Errors[:min(len(w.Errors), 20)] {
+			some = append(some, web.Clean(e.At)+": "+web.Clean(e.Says))
+		}
+		if more := len(w.Errors) - len(some); more > 0 {
+			some = append(some, fmt.Sprintf("and %d more", more))
+		}
+		return true, true, "idp refuses it: " + strings.Join(some, "; ")
+	case http.StatusConflict:
+		text := refused(answer)
+		if software, isText := w.Accepted.(string); isText {
+			text += ", it knows " + web.Clean(software)
+		}
+		return true, true, text
+	case http.StatusBadRequest:
+		return true, true, refused(answer)
+	}
+	// Too much at once, away, or not set up yet: that can change.
+	return false, true, refused(answer)
+}

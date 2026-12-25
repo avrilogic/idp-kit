@@ -27,11 +27,13 @@
 //! # }
 //! ```
 
+pub mod guard;
 mod provider;
 pub mod rights;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod token;
+mod web;
 
 use std::fmt;
 

@@ -1,0 +1,439 @@
+// Package guard says whether somebody may do something: by the roles that idp
+// gave them, by those of the program's own database, or by the one while it
+// looks at the other.
+//
+//	g, err := guard.Start(ctx, manifest, guard.Settings{
+//		Address:      "https://idp.internal:8861",
+//		ClientID:     "field-notes",
+//		ClientSecret: idpkit.Secret(fromAFile),
+//		Mode:         guard.Compare,
+//	}, store) // manifest is JSON, built into the program with go:embed
+//
+//	account := guard.Account{ID: "7", Sub: sub, Roles: []string{"editor"}}
+//	answer := g.Check(account, "page.edit", nil, rights.Now{})
+//	if refusal := answer.ForPerson(); refusal != nil {
+//		slog.Warn("refused", "why", answer.ForLog()) // person, action, reason, version
+//		http.Error(w, refusal.String(), http.StatusForbidden) // This needs “Write pages”. Ada can help.
+//	}
+//
+// It never waits for idp when it is asked. Every error is a no.
+package guard
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	idpkit "code.jeanavril.com/jean/idp-kit/go"
+	"code.jeanavril.com/jean/idp-kit/go/internal/web"
+	"code.jeanavril.com/jean/idp-kit/go/rights"
+)
+
+// Mode says who decides.
+type Mode string
+
+const (
+	// Own: the roles of the program's own database. idp is neither told nor
+	// asked.
+	Own Mode = "own"
+	// Compare: they too, and the log names every answer that idp would give
+	// differently.
+	Compare Mode = "compare"
+	// Idp: idp's roles for accounts that are connected with it, the program's own
+	// for the others.
+	Idp Mode = "idp"
+)
+
+// ParseMode reads a setting.
+func ParseMode(s string) (Mode, error) {
+	if m := Mode(s); m == Own || m == Compare || m == Idp {
+		return m, nil
+	}
+	return "", fmt.Errorf("rights %q: own, compare or idp", s)
+}
+
+// Settings say how the program reaches idp, and who decides.
+type Settings struct {
+	// Address is idp's internal one, https://idp.internal:8861. The public one
+	// does not answer.
+	Address string
+	// ClientID and ClientSecret are the program's name and password at idp, as
+	// for signing in.
+	ClientID     string
+	ClientSecret idpkit.Secret
+	// CA is the certificate of idp's own CA, as PEM. Then no other is believed.
+	// Empty: those of the system.
+	CA []byte
+	// Mode says who decides.
+	Mode Mode
+	// Log is where lines go; nil: slog.Default().
+	Log *slog.Logger
+}
+
+// Account is who asks, as the program knows them.
+type Account struct {
+	// ID is the account in the program, for the log.
+	ID string
+	// Sub is the person at idp, if the account is connected with one.
+	Sub string
+	// Roles it has in the program's own database, by their names in the manifest.
+	// Others give nothing.
+	Roles []string
+	// Also holds actions that it has there besides: from roles that people made
+	// in the program itself.
+	Also []string
+	// Key: it asks by a key or an agent.
+	Key *rights.Key
+}
+
+// Standing is where the rights of idp stand.
+type Standing struct {
+	// Mode says who decides.
+	Mode Mode
+	// At is which rights of idp are here. Nil: none yet.
+	At *rights.At
+	// Heard: so many seconds ago idp said that they are still these.
+	Heard int64
+	// Trouble is why idp cannot be asked at the moment.
+	Trouble string
+}
+
+// Guard knows what everybody may do.
+type Guard struct {
+	manifest *Manifest
+	mode     Mode
+	log      *slog.Logger
+
+	mu     sync.RWMutex
+	bundle *rights.Bundle
+	// heard is when idp said that this still holds, by the clock on the wall: it
+	// has to be right after a restart, too.
+	heard   int64
+	trouble string
+
+	// What was logged today already.
+	loggedMu sync.Mutex
+	today    int64
+	logged   map[[2]string]bool
+
+	// look: somebody is not in the copy, maybe there is a newer one.
+	look chan struct{}
+}
+
+// clocks: two looks at the same one. A little back is the clock being set right.
+const clocks = 60
+
+func clock() int64 { return time.Now().Unix() }
+
+func age(heard, now int64) int64 {
+	if age := now - heard; age < -clocks || age > 0 {
+		return age
+	}
+	return 0
+}
+
+// WithoutIdp makes a guard that decides by the roles of the program's own
+// database. The error: the manifest cannot be decided by.
+func WithoutIdp(manifest []byte, log *slog.Logger) (*Guard, error) {
+	m, err := ReadManifest(manifest)
+	if err != nil {
+		return nil, err
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Guard{manifest: m, mode: Own, log: log, look: make(chan struct{}, 1)}, nil
+}
+
+// Start takes what was kept, sends the manifest and goes on asking idp for what
+// is new, until ctx ends. It does not wait for idp. With Own idp is left alone.
+//
+// The error: settings or a manifest that cannot work, or a store that cannot be
+// read. Without it nobody knows which rights would be old ones.
+func Start(ctx context.Context, manifest []byte, s Settings, store Store) (*Guard, error) {
+	g, err := WithoutIdp(manifest, s.Log)
+	if err != nil {
+		return nil, err
+	}
+	if g.mode, err = ParseMode(string(s.Mode)); err != nil {
+		return nil, err
+	}
+	l, err := newLink(g, s, store)
+	if err != nil || g.mode == Own {
+		return g, err
+	}
+	if err := l.takeWhatWasKept(ctx); err != nil {
+		return nil, err
+	}
+	go l.run(ctx)
+	return g, nil
+}
+
+// Bundle holds the rights that idp gave, for its other questions: who may do
+// something, and to which things. They may be old: Standing.Heard. Nil: none
+// yet. Not to be changed.
+func (g *Guard) Bundle() *rights.Bundle {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.bundle
+}
+
+// Standing says where the rights of idp stand, for a page about the program's
+// health.
+func (g *Guard) Standing() Standing {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	s := Standing{Mode: g.mode, Trouble: g.trouble}
+	if g.bundle != nil {
+		at := g.bundle.At
+		s.At, s.Heard = &at, age(g.heard, clock())
+	}
+	return s
+}
+
+// Manifest is the program's.
+func (g *Guard) Manifest() *Manifest { return g.manifest }
+
+type ask struct {
+	who    Account
+	action string
+	thing  []rights.Thing
+	now    rights.Now
+}
+
+// Check answers: may this account do this, to this thing, now?
+//
+// thing is what it is done to, and then what that lies in, nearest first; none:
+// the whole program. Of now, the guard fills in Time and Heard itself.
+func (g *Guard) Check(who Account, action string, thing []rights.Thing, now rights.Now) Decision {
+	now.Time, now.Heard = clock(), 0
+	a := ask{who, action, thing, now}
+	var d Decision
+	switch {
+	case g.mode == Own || who.Sub == "":
+		d = g.own(a)
+	case g.mode == Idp:
+		d = g.idp(a)
+	default:
+		d = g.own(a)
+		g.compare(d, g.idp(a))
+	}
+	if d.Answer.No == rights.NoSuchAction || d.Answer.No == rights.Mistake {
+		g.onceADay("", action, "asked for what the manifest does not say: "+d.ForLog())
+	}
+	return d
+}
+
+func (g *Guard) onceADay(person, action, text string) {
+	today, key := clock()/(24*60*60), [2]string{person, action}
+	g.loggedMu.Lock()
+	if g.today != today || g.logged == nil {
+		g.today, g.logged = today, map[[2]string]bool{}
+	}
+	known := g.logged[key]
+	g.logged[key] = true
+	g.loggedMu.Unlock()
+	if !known {
+		g.log.Warn(text)
+	}
+}
+
+// own decides by the roles of the program's own database.
+func (g *Guard) own(a ask) Decision {
+	r := g.manifest.rights // the maps are the manifest's, and only read
+	var given []rights.Grant
+	for _, role := range a.who.Roles {
+		if r.Roles[role] != nil {
+			given = append(given, rights.Grant{ID: role, Role: role})
+		}
+	}
+	if slices.Contains(a.who.Also, a.action) {
+		only := map[string]bool{a.action: true}
+		r.Roles = map[string]map[string]bool{"also:": only}
+		for role, actions := range g.manifest.rights.Roles {
+			r.Roles[role] = actions
+		}
+		given = append(given, rights.Grant{ID: "also", Role: "also:"})
+	}
+	r.People = map[string][]rights.Grant{"": given}
+	return g.decision(a, r.Check(rights.Who{Key: a.who.Key}, a.action, a.thing, a.now), nil)
+}
+
+// idp decides by the roles that idp gave.
+func (g *Guard) idp(a ask) Decision {
+	g.mu.RLock()
+	bundle, heard := g.bundle, g.heard
+	g.mu.RUnlock()
+	if bundle == nil {
+		return g.decision(a, rights.Answer{No: rights.Away}, nil)
+	}
+	a.now.Heard = age(heard, a.now.Time)
+	answer := bundle.Check(rights.Who{Sub: a.who.Sub, Key: a.who.Key}, a.action, a.thing, a.now)
+	if answer.No == rights.NotLetIn {
+		select {
+		case g.look <- struct{}{}:
+		default:
+		}
+	}
+	return g.decision(a, answer, bundle)
+}
+
+func (g *Guard) decision(a ask, answer rights.Answer, bundle *rights.Bundle) Decision {
+	thing := make([]string, len(a.thing))
+	for i, t := range a.thing {
+		thing[i] = t.Kind + ":" + t.ID
+	}
+	d := Decision{
+		Answer: answer, person: a.who.ID, byKey: a.who.Key != nil, action: a.action,
+		thing: strings.Join(thing, "/"), title: g.manifest.Title(a.action),
+	}
+	if bundle != nil {
+		d.help, d.at = bundle.Help, &bundle.At
+	}
+	return d
+}
+
+func (g *Guard) compare(own, idp Decision) {
+	a, b := own.Answer, idp.Answer
+	// Too old, or not there yet: that says nothing about rights. And the reasons
+	// may differ.
+	if b.No == rights.Away || (a.Yes == b.Yes && a.Needs == b.Needs) {
+		return
+	}
+	g.onceADay(own.person, own.action, "idp would answer differently: "+idp.ForLog()+" own="+said(a))
+}
+
+// Decision is an answer, and what to say about it.
+type Decision struct {
+	// Answer with its reason. Not for the page.
+	Answer rights.Answer
+
+	person, action, thing, title string
+	byKey                        bool
+	help                         []string
+	at                           *rights.At
+}
+
+// Yes says whether it is one. Everything else is none.
+func (d Decision) Yes() bool { return d.Answer.Yes }
+
+// ForPerson is what the person may read. Nothing about rules and networks: that
+// could help an attacker. Nil: it is a yes.
+func (d Decision) ForPerson() *Refusal {
+	if d.Answer.Yes {
+		return nil
+	}
+	r := &Refusal{Code: Refused, Action: d.title, Help: []string{}}
+	switch d.Answer.Needs {
+	case rights.Again:
+		r.Code = Again
+	case rights.WithSecondFactor:
+		r.Code = SecondFactor
+	case rights.WithPasskey:
+		r.Code = Passkey
+	}
+	switch d.Answer.No {
+	case rights.Away:
+		r.Code = Away
+	case rights.PersonOnly, rights.NoProof:
+		r.Code = InPerson
+	case rights.NotInKey:
+		r.Code = Key
+	}
+	if r.Code == Refused {
+		r.Help = append(r.Help, d.help...)
+	}
+	return r
+}
+
+// ForLog is everything, in one line for the program's log. Log where something
+// is refused, not where a page asks what to show.
+func (d Decision) ForLog() string {
+	text := "person=" + web.Clean(d.person) + " action=" + web.Clean(d.action)
+	if d.thing != "" {
+		text += " thing=" + web.Clean(d.thing)
+	}
+	if d.byKey {
+		text += " by=key"
+	}
+	text += " answer=" + said(d.Answer)
+	if d.at != nil {
+		text += " rights=" + d.at.String()
+	}
+	return text
+}
+
+func said(a rights.Answer) string {
+	a.By, a.Rule = web.Clean(a.By), web.Clean(a.Rule)
+	return a.String()
+}
+
+// Refusal is what the person may read about a no. As JSON for a web app that has
+// words of its own, or as an English sentence.
+type Refusal struct {
+	// Code says what kind of no it is.
+	Code Code `json:"code"`
+	// Action is its title. Empty: the program has none for it.
+	Action string `json:"action"`
+	// Help names who can help. Empty: nobody is known.
+	Help []string `json:"help"`
+}
+
+// Code says what kind of no it is, as far as the person may know.
+type Code string
+
+const (
+	// Refused: they lack the right.
+	Refused Code = "refused"
+	// Away: idp was not heard for too long.
+	Away Code = "away"
+	// InPerson: not by a key or an agent.
+	InPerson Code = "in_person"
+	// Key: it was not made for it.
+	Key Code = "key"
+	// Again: once they have signed in again.
+	Again Code = "again"
+	// SecondFactor: once they have signed in again with one.
+	SecondFactor Code = "second_factor"
+	// Passkey: once they have signed in again with one.
+	Passkey Code = "passkey"
+)
+
+func (r *Refusal) String() string {
+	what := "“" + r.Action + "”"
+	if r.Action == "" {
+		what = "this"
+	}
+	var text string
+	switch r.Code {
+	case Away:
+		text = "Rights cannot be checked at the moment. Try again later."
+	case InPerson:
+		text = "No key and no agent can do " + what + ", only a person."
+	case Key:
+		text = "This key was not made for " + what + "."
+	case Again:
+		text = "Sign in again for " + what + "."
+	case SecondFactor:
+		text = "Sign in again with a second factor for " + what + "."
+	case Passkey:
+		text = "Sign in again with a passkey for " + what + "."
+	default:
+		text = "This needs " + what + "."
+		if r.Action == "" {
+			text = "You may not do this."
+		}
+	}
+	switch n := len(r.Help); n {
+	case 0:
+	case 1:
+		text += " " + r.Help[0] + " can help."
+	default:
+		text += " " + strings.Join(r.Help[:n-1], ", ") + " or " + r.Help[n-1] + " can help."
+	}
+	return text
+}

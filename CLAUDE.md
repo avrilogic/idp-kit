@@ -9,7 +9,10 @@ in `jean/idp`.
 - **What is right is decided in one place:** `rust/rights/src/check.rs`, and the same in `go/rights/rights.go`. A change begins with a question in `cases/rights.json`; then
   `UPDATE=1 cargo test -p against-cedar` asks Cedar about 10,000 more and writes those that Go answers (`cases/rights-by-chance.json`). `idp-rights` has no
   dependencies: idp's core uses it.
-- The kit knows the protocol. No accounts, cookies, pages, stores or settings from the environment: that is where projects differ.
+- Who decides (`own`, `compare`, `idp`), what is said about a no, and what becomes of idp's answers is in `guard`, with its cases in `cases/guard.json`: the
+  lines for the log are the same in both languages, letter by letter. The contract is `specs/004-permissions/contracts/http.md` in `jean/idp`.
+- The kit knows the protocol. No accounts, cookies, pages, stores or settings from the environment: that is where projects differ. For the store there is a
+  port of two functions.
 - Few dependencies: `go-jose` in Go, `reqwest` and `jsonwebtoken` in Rust. Look up the newest version before adding or raising one.
 - Secrets cannot be printed; a type that holds one gets a test.
 - `Refusal.reason` may hold parts from outside: short, one line, never for the page.

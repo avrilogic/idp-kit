@@ -44,7 +44,52 @@ To a provider that announces nothing, such as Google, all three send `prompt=sel
 - `https` only, `http` for this machine; no redirects; 10 s and 1 MB per answer
 - the provider's description and keys are kept for an hour; a provider that is down is asked every 10 s and not by everybody
 
+## What somebody may do
+
+Needs idp; other providers have no such thing. The program says in a **manifest** what can be done in it, and which roles it brings; an administrator gives
+the roles at idp. The guard (`guard` in both languages) sends the manifest, fetches who has which role, and answers from its copy without waiting for idp.
+
+```mermaid
+flowchart LR
+    M[manifest.json<br/>in the program] --> G
+    A["account: id, sub at idp,<br/>roles in the own database"] --> G{guard.check}
+    I[idp] -- "news within a second or two" --> G
+    G <--> S[(one text in the<br/>program's database)]
+    G --> Y["yes, or a no:<br/>words for the person,<br/>a line for the log"]
+```
+
+To connect a program:
+
+1. Write the manifest ([an example](../cases/guard.json), under `manifest`) and build it in as JSON. Raise `version` with every change. A test calls
+   `is_asked_for` / `IsAskedFor` with all actions that the code asks for.
+2. Implement the store: *load* and *save* of one text, a row in the database. What stands in it is the kit's business. Moving to another idp: empty it.
+3. Settings: idp's **internal** address, client id and secret as for signing in, the certificate of idp's own CA (`idp backchannel ca`), and who decides.
+4. Ask `check` instead of looking at roles. The program's own rules ("only one's own notes") stay in the program.
+5. Where something is refused: the words for the person to the page, the line for the log to the log. A page that asks what to show logs nothing.
+
+| Who decides | | |
+|---|---|---|
+| `own` | the roles in the program's database | without idp, and as long as nothing is moved. idp hears nothing |
+| `compare` | they too | the log names each answer that idp would give differently, once per person, action and day |
+| `idp` | idp, for accounts that are connected with it | the others keep the program's roles |
+
+- Never both for one account: with `idp`, a connected account has nothing from the program's own database.
+- Roles that people made in the program itself are not in the manifest. Their actions go into `also`, until they are own roles at idp.
+- The rights are too old after 15 minutes for what manages, after 24 hours for everything. Then the answer is no.
+- The person never reads that a rule or a network was the reason. It looks like a role that is missing.
+- `proof` and `things` in a manifest are understood here already; idp takes them later.
+
+| In the log | What to do |
+|---|---|
+| `manifest: version 13 waits for an administrator of idp` | somebody would get more by it: look at it at idp |
+| `manifest: idp says 409, same version, other content` | raise the version |
+| `manifest: idp refuses it: …` | mend these places; the version before goes on |
+| `no news about rights: …` | the program goes on with its copy until it is too old. The kit asks again, after half a minute at most |
+| `… older than ours …` | idp was restored without its new epoch, or it is another idp |
+| `asked for what the manifest does not say: …` | a mistake in the program, or idp has not accepted the new version yet |
+
 ## Tests
 
 Both packages bring a provider for tests, a real server that misbehaves on request: `oidctest` in Go, the feature `testing` in Rust.
-Whoever comes is signed in at once, as `sub-1`, `ada@example.org`, unless the switches say otherwise.
+Whoever comes is signed in at once, as `sub-1`, `ada@example.org`, unless the switches say otherwise. It takes every manifest and gives the roles that the test
+gives (`give("sub-1", ["editor"])`); on request it sends old rights, strange ones, another program's, or none.

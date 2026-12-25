@@ -13,6 +13,10 @@
 //! assert_eq!(provider.finish(&trip, &query).await.unwrap().subject, "sub-1");
 //! # }
 //! ```
+//!
+//! It gives rights as well: [`TestProvider::guard`], [`TestProvider::give`].
+
+mod rights;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -31,9 +35,11 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use url::form_urlencoded;
 
 use crate::Settings;
+pub use rights::Says;
 
 /// The service as the test provider knows it.
 pub const CLIENT_ID: &str = "service";
@@ -61,6 +67,17 @@ pub struct Switches {
     pub down: bool,
     /// What the token endpoint says instead of a token.
     pub token_status: Option<u16>,
+    /// Changes the rights: `{"version": 1}` are old ones, `{"news": 1}` come
+    /// from a newer idp, `{"program": "other"}` are another program's.
+    pub rights: Map<String, Value>,
+    /// What is said instead of the rights.
+    pub rights_says: Option<Says>,
+    /// What is said about the manifest, instead of taking it.
+    pub manifest_says: Option<Says>,
+    /// Says everything about manifest and rights so many milliseconds late.
+    pub slow: u64,
+    /// Never says anything about them.
+    pub silent: bool,
 }
 
 /// Who signs the ID token.
@@ -118,6 +135,9 @@ struct Shared {
     codes: HashMap<String, HashMap<String, String>>,
     asked: HashMap<&'static str, usize>,
     counter: usize,
+    given: rights::Given,
+    /// Rings when something about rights is different.
+    bell: watch::Sender<u64>,
 }
 
 type Common = Arc<Mutex<Shared>>;
@@ -149,12 +169,16 @@ impl TestProvider {
             codes: HashMap::new(),
             asked: HashMap::new(),
             counter: 1,
+            given: rights::Given::default(),
+            bell: watch::Sender::new(0),
         }));
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(describe))
             .route("/keys", get(keys))
             .route("/authorize", get(authorize))
             .route("/token", post(token))
+            .route(rights::MANIFEST, post(rights::manifest))
+            .route(rights::BUNDLE, post(rights::bundle))
             .with_state(shared.clone());
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.expect("a server");
@@ -178,7 +202,9 @@ impl TestProvider {
 
     /// What goes wrong from now on, instead of what did before.
     pub fn set(&self, switches: Switches) {
-        self.shared().switches = switches;
+        let mut shared = self.shared();
+        shared.switches = switches;
+        shared.bell.send_modify(|n| *n += 1);
     }
 
     /// Signs with a new key from now on and publishes that one alone.
@@ -188,7 +214,8 @@ impl TestProvider {
         shared.key = Key::new(format!("k{}", shared.counter));
     }
 
-    /// How often `/token`, `/keys` or the description was asked for.
+    /// How often `/token`, `/keys`, the description, `/permissions/manifest` or
+    /// `/permissions/bundle` was asked for.
     pub fn asked(&self, path: &str) -> usize {
         self.shared().asked.get(path).copied().unwrap_or_default()
     }

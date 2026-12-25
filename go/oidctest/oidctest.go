@@ -7,6 +7,8 @@
 //	provider, err := idpkit.New(there.Settings("http://localhost/back"))
 //	address, trip, err := provider.Begin(ctx, idpkit.SignIn)
 //	person, err := provider.Finish(ctx, trip, there.Visit(address))
+//
+// It gives rights as well: [Provider.Guard], [Provider.Give].
 package oidctest
 
 import (
@@ -59,6 +61,17 @@ type Switches struct {
 	Down bool `json:"down"`
 	// TokenStatus is what the token endpoint says instead of a token.
 	TokenStatus int `json:"token_status"`
+	// Rights changes them: {"version": 1} are old ones, {"news": 1} come from a
+	// newer idp, {"program": "other"} are another program's.
+	Rights map[string]any `json:"rights"`
+	// RightsSays is what is said instead of the rights.
+	RightsSays *Says `json:"rights_says"`
+	// ManifestSays is what is said about the manifest, instead of taking it.
+	ManifestSays *Says `json:"manifest_says"`
+	// Slow says everything about manifest and rights so many milliseconds late.
+	Slow int `json:"slow"`
+	// Silent never says anything about them.
+	Silent bool `json:"silent"`
 }
 
 // Sign says who signs the ID token.
@@ -89,11 +102,12 @@ type Provider struct {
 	counter  int
 	codes    map[string]url.Values
 	asked    map[string]int
+	given    given
 }
 
 // New starts it on a free port; Close stops it.
 func New() *Provider {
-	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}}
+	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}, given: newGiven()}
 	mux := http.NewServeMux()
 	for path, h := range map[string]http.HandlerFunc{
 		"GET " + discovery: p.describe, "GET /keys": p.keys, "GET /authorize": p.authorize, "POST /token": p.token,
@@ -105,6 +119,8 @@ func New() *Provider {
 			h(w, r)
 		})
 	}
+	mux.HandleFunc("POST "+manifestPath, p.manifest)
+	mux.HandleFunc("POST "+bundlePath, p.bundle)
 	p.Server = httptest.NewServer(mux)
 	return p
 }
@@ -131,6 +147,13 @@ func (p *Provider) Set(s Switches) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.switches = s
+	p.given.ring()
+}
+
+// Close stops it, also if somebody still waits for something new.
+func (p *Provider) Close() {
+	p.CloseClientConnections()
+	p.Server.Close()
 }
 
 // ChangeKey signs with a new key from now on and publishes that one alone.
@@ -141,7 +164,8 @@ func (p *Provider) ChangeKey() {
 	p.key = newKey()
 }
 
-// Asked is how often "/token", "/keys" or the description was asked for.
+// Asked is how often "/token", "/keys", the description,
+// "/permissions/manifest" or "/permissions/bundle" was asked for.
 func (p *Provider) Asked(path string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -249,17 +273,23 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusSeeOther)
 }
 
+// basic is name and password of the header, each encoded like a form (RFC 6749,
+// 2.3.1).
+func basic(r *http.Request) (id, secret string, inHeader bool) {
+	id, secret, inHeader = r.BasicAuth()
+	id, _ = url.QueryUnescape(id)
+	secret, _ = url.QueryUnescape(secret)
+	return id, secret, inHeader
+}
+
 func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	if s := p.switches.TokenStatus; s != 0 {
 		w.Header().Set("Location", p.URL+"/token")
 		w.WriteHeader(s)
 		return
 	}
-	id, secret, inHeader := r.BasicAuth()
-	if inHeader { // each part is encoded like a form (RFC 6749, 2.3.1)
-		id, _ = url.QueryUnescape(id)
-		secret, _ = url.QueryUnescape(secret)
-	} else {
+	id, secret, inHeader := basic(r)
+	if !inHeader {
 		id, secret = r.PostFormValue("client_id"), r.PostFormValue("client_secret")
 	}
 	formOnly := reflect.DeepEqual(p.switches.Discovery["token_endpoint_auth_methods_supported"], []any{"client_secret_post"})

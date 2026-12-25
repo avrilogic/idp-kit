@@ -1,0 +1,234 @@
+//! What the provider for tests says about rights. It takes every manifest at
+//! once, and gives the roles that the test gives.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use tokio::time::Instant;
+
+use super::{CLIENT_ID, CLIENT_SECRET, Common, Shared, TestProvider, basic, pairs, say};
+use crate::guard::{Log, Manifest, Mode, Settings};
+use crate::rights::{Level, Proof};
+
+pub(super) const MANIFEST: &str = "/permissions/manifest";
+pub(super) const BUNDLE: &str = "/permissions/bundle";
+
+/// An answer that stands in for the right one.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Says {
+    /// Its status.
+    pub status: u16,
+    /// Its body.
+    #[serde(default)]
+    pub body: Value,
+}
+
+/// What the test gave.
+#[derive(Default)]
+pub(super) struct Given {
+    manifest: Option<Manifest>,
+    people: BTreeMap<String, Vec<String>>,
+    version: i64,
+    said: HashMap<&'static str, HashMap<String, String>>,
+}
+
+impl TestProvider {
+    /// Settings of a [guard](crate::guard::Guard) that asks it.
+    pub fn guard(&self, mode: Mode, log: Log) -> Settings {
+        Settings {
+            address: self.shared().issuer.clone(),
+            client_id: CLIENT_ID.into(),
+            client_secret: CLIENT_SECRET.into(),
+            ca: None,
+            mode,
+            log,
+        }
+    }
+
+    /// Lets somebody in, with these roles and no others from now on.
+    pub fn give(&self, sub: &str, roles: &[&str]) {
+        let roles = roles.iter().map(|r| (*r).to_owned()).collect();
+        self.shared().given.people.insert(sub.to_owned(), roles);
+        self.ring();
+    }
+
+    /// Lets somebody in no more.
+    pub fn take(&self, sub: &str) {
+        self.shared().given.people.remove(sub);
+        self.ring();
+    }
+
+    /// What a program sent last to `/permissions/manifest` or
+    /// `/permissions/bundle`.
+    pub fn said(&self, path: &str) -> HashMap<String, String> {
+        let shared = self.shared();
+        shared.given.said.get(path).cloned().unwrap_or_default()
+    }
+
+    fn ring(&self) {
+        let mut shared = self.shared();
+        shared.given.version += 1;
+        shared.bell.send_modify(|n| *n += 1);
+    }
+}
+
+impl Shared {
+    /// What goes wrong before anybody looks at the question. The outer none:
+    /// nothing. The inner: there is no answer.
+    fn wrong(&self, headers: &HeaderMap, says: Option<&Says>) -> Option<Option<Response>> {
+        if self.switches.silent {
+            return Some(None);
+        }
+        if self.switches.down {
+            return Some(Some(StatusCode::BAD_GATEWAY.into_response()));
+        }
+        if let Some(says) = says {
+            let status = StatusCode::from_u16(says.status).expect("a status");
+            return Some(Some(say(status, &says.body)));
+        }
+        let (id, secret) = basic(headers).unwrap_or_default();
+        if id != CLIENT_ID || secret != CLIENT_SECRET {
+            let body = json!({ "error": "invalid_client" });
+            return Some(Some(say(StatusCode::UNAUTHORIZED, &body)));
+        }
+        None
+    }
+
+    fn bundle(&self) -> Option<Map<String, Value>> {
+        let manifest = self.given.manifest.as_ref()?;
+        let rights = manifest.rights();
+        let actions = rights.actions.iter().map(|(name, a)| {
+            let mut action = Map::new();
+            let level = match a.level {
+                Level::Read => "read",
+                Level::Change => "change",
+                Level::Manage => "manage",
+            };
+            action.insert("level".into(), json!(level));
+            if !a.on.is_empty() {
+                action.insert("on".into(), json!(a.on));
+            }
+            if let Some(proof) = a.proof {
+                let again = proof == Proof::Again;
+                let proof = if again { "again" } else { "second_factor" };
+                action.insert("proof".into(), json!(proof));
+            }
+            if a.person_only {
+                action.insert("person_only".into(), json!(true));
+            }
+            (name.clone(), Value::Object(action))
+        });
+        let people = self.given.people.iter().map(|(sub, roles)| {
+            let grants = roles.iter();
+            let grant = |role| json!({ "id": format!("{sub}-{role}"), "role": role });
+            (sub.clone(), grants.map(grant).collect::<Value>())
+        });
+        let bundle = json!({
+            "format": 1,
+            "program": CLIENT_ID,
+            "epoch": 1,
+            "version": self.given.version,
+            "manifest": 1,
+            "fresh": { "manage": 900, "other": 86400 },
+            "help": ["Ada"],
+            "actions": actions.collect::<Map<_, _>>(),
+            "things": rights.things,
+            "roles": rights.roles,
+            "everyone": rights.everyone,
+            "people": people.collect::<Map<_, _>>(),
+            "rules": [],
+        });
+        let Value::Object(mut bundle) = bundle else {
+            return None;
+        };
+        self.change(&mut bundle, &self.switches.rights);
+        Some(bundle)
+    }
+}
+
+async fn late(shared: &Common, answer: Option<Response>) -> Response {
+    let slow = shared.lock().expect("nobody panics here").switches.slow;
+    tokio::time::sleep(Duration::from_millis(slow)).await;
+    match answer {
+        Some(answer) => answer,
+        None => std::future::pending().await,
+    }
+}
+
+pub(super) async fn manifest(
+    State(shared): State<Common>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let answer = {
+        let mut shared = shared.lock().expect("nobody panics here");
+        shared.count(MANIFEST);
+        let form = pairs(&body);
+        let text = form.get("manifest").cloned().unwrap_or_default();
+        shared.given.said.insert(MANIFEST, form);
+        match shared.wrong(&headers, shared.switches.manifest_says.as_ref()) {
+            Some(wrong) => wrong,
+            None => Some(match Manifest::read(&text) {
+                Err(e) => {
+                    let errors = json!([{ "at": "", "says": e.to_string() }]);
+                    let body = json!({ "errors": errors });
+                    say(StatusCode::UNPROCESSABLE_ENTITY, &body)
+                }
+                Ok(manifest) => {
+                    let sent: Value = serde_json::from_str(&text).expect("it was read before");
+                    shared.given.manifest = Some(manifest);
+                    shared.given.version += 1;
+                    shared.bell.send_modify(|n| *n += 1);
+                    let body = json!({ "state": "accepted", "version": sent["version"] });
+                    say(StatusCode::OK, &body)
+                }
+            }),
+        }
+    };
+    late(&shared, answer).await
+}
+
+pub(super) async fn bundle(
+    State(shared): State<Common>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let form = pairs(&body);
+    let wait = form.get("wait").and_then(|w| w.parse().ok()).unwrap_or(0);
+    let until = Instant::now() + Duration::from_secs(wait);
+    let have = form.get("have").cloned();
+    let mut ear = {
+        let mut shared = shared.lock().expect("nobody panics here");
+        shared.count(BUNDLE);
+        shared.given.said.insert(BUNDLE, form);
+        shared.bell.subscribe()
+    };
+    let mut over = false;
+    let answer = loop {
+        {
+            let shared = shared.lock().expect("nobody panics here");
+            if let Some(wrong) = shared.wrong(&headers, shared.switches.rights_says.as_ref()) {
+                break wrong;
+            }
+            let Some(bundle) = shared.bundle() else {
+                let body = json!({ "error": "no manifest is accepted yet" });
+                break Some(say(StatusCode::NOT_FOUND, &body));
+            };
+            let at = format!("{}.{}", bundle["epoch"], bundle["version"]);
+            if have.as_ref() != Some(&at) {
+                break Some(say(StatusCode::OK, &Value::Object(bundle)));
+            }
+            if over {
+                break Some((StatusCode::NO_CONTENT, [("idp-bundle", at)]).into_response());
+            }
+        }
+        over = tokio::time::timeout_at(until, ear.changed()).await.is_err();
+    };
+    late(&shared, answer).await
+}

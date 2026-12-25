@@ -6,9 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,11 +15,12 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+
+	"code.jeanavril.com/jean/idp-kit/go/internal/web"
 )
 
 const (
-	// patience is for one answer, maxAnswer its bytes.
-	patience  = 10 * time.Second
+	// maxAnswer: bytes of one.
 	maxAnswer = 1 << 20
 	// kept: how long addresses and keys are.
 	kept = time.Hour
@@ -89,37 +88,18 @@ func (a *about) basic() bool {
 	return slices.Contains(a.AuthMethods, "client_secret_basic") || !slices.Contains(a.AuthMethods, "client_secret_post")
 }
 
-// safe: https, or http on this machine. A code and the secret travel over it.
-func safe(u *url.URL) bool {
-	here := slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname())
-	return u.Host != "" && (u.Scheme == "https" || (u.Scheme == "http" && here))
-}
-
 // New checks the settings. It opens no connection.
 func New(s Settings) (*Provider, error) {
-	for _, a := range []struct{ name, address string }{{"issuer", s.Issuer}, {"redirect", s.Redirect}} {
-		u, err := url.Parse(a.address)
-		switch {
-		case err != nil:
-			return nil, fmt.Errorf("%s %q: %w", a.name, a.address, err)
-		case !safe(u):
-			return nil, fmt.Errorf("%s %q: needs https (http only on this machine)", a.name, a.address)
-		case u.RawQuery != "" || u.Fragment != "" || u.User != nil:
-			return nil, fmt.Errorf("%s %q: without a query, a fragment or a login", a.name, a.address)
+	for _, wrong := range []error{
+		web.Fits("issuer", s.Issuer), web.Fits("redirect", s.Redirect), web.Named(s.ClientID, string(s.ClientSecret)),
+	} {
+		if wrong != nil {
+			return nil, wrong
 		}
 	}
-	if s.ClientID == "" {
-		return nil, errors.New("client id: missing")
-	}
-	if s.ClientSecret == "" {
-		return nil, errors.New("client secret: missing")
-	}
 	s.Issuer = strings.TrimRight(s.Issuer, "/")
-	client := &http.Client{
-		Timeout: patience,
-		// Following one would carry the secret somewhere else.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	client := web.Client(nil)
+	client.Timeout = web.Patience
 	return &Provider{settings: s, http: client, now: time.Now}, nil
 }
 
@@ -176,7 +156,7 @@ func (p *Provider) Finish(ctx context.Context, trip Trip, query string) (Person,
 	// RFC 9207: whose answer it is, before anything in it is believed.
 	switch {
 	case q.Has("iss") && q.Get("iss") != a.Issuer:
-		return Person{}, refuse(Invalid, "the answer comes from %q", clean(q.Get("iss")))
+		return Person{}, refuse(Invalid, "the answer comes from %q", web.Clean(q.Get("iss")))
 	case !q.Has("iss") && a.SendsIssuer:
 		return Person{}, refuse(Invalid, "the answer does not say whose it is")
 	case trip.State == "" || q.Get("state") != trip.State:
@@ -189,7 +169,7 @@ func (p *Provider) Finish(ctx context.Context, trip Trip, query string) (Person,
 		case "access_denied", "login_required", "interaction_required", "consent_required", "account_selection_required":
 			kind = Cancelled
 		}
-		return Person{}, refuse(kind, "the provider says %q", clean(q.Get("error")))
+		return Person{}, refuse(kind, "the provider says %q", web.Clean(q.Get("error")))
 	case q.Get("code") == "":
 		return Person{}, refuse(Invalid, "the answer has no code")
 	}
@@ -225,8 +205,7 @@ func (p *Provider) redeem(ctx context.Context, a *about, code string, trip Trip)
 	}
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if a.basic() {
-		// RFC 6749, 2.3.1: both parts are encoded like a form first.
-		r.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(secret))
+		web.Prove(r, id, secret)
 	}
 	status, body, err := p.call(r)
 	if err != nil {
@@ -239,9 +218,9 @@ func (p *Provider) redeem(ctx context.Context, a *about, code string, trip Trip)
 	_ = json.Unmarshal(body, &said) // nothing to read is said below
 	switch {
 	case status >= 400 && status < 500:
-		return "", refuse(Invalid, "the token endpoint says %d %q", status, clean(said.Error))
+		return "", refuse(Invalid, "the token endpoint says %d %q", status, web.Clean(said.Error))
 	case status < 200 || status > 299:
-		return "", refuse(Unavailable, "the token endpoint says %d %q", status, clean(said.Error))
+		return "", refuse(Unavailable, "the token endpoint says %d %q", status, web.Clean(said.Error))
 	case said.IDToken == "":
 		return "", refuse(Invalid, "the token endpoint sent no ID token")
 	}
@@ -275,11 +254,11 @@ func (p *Provider) discover(ctx context.Context) (*about, error) {
 		return nil, err
 	}
 	if strings.TrimRight(a.Issuer, "/") != p.settings.Issuer {
-		return nil, refuse(Unavailable, "%s names the issuer %q", at, clean(a.Issuer))
+		return nil, refuse(Unavailable, "%s names the issuer %q", at, web.Clean(a.Issuer))
 	}
 	for _, address := range []string{a.Authorize, a.Token, a.Keys} {
-		if u, err := url.Parse(address); err != nil || !safe(u) {
-			return nil, refuse(Unavailable, "%s names %q, which is not https", at, clean(address))
+		if u, err := url.Parse(address); err != nil || !web.Safe(u) {
+			return nil, refuse(Unavailable, "%s names %q, which is not https", at, web.Clean(address))
 		}
 	}
 	return &a, nil
@@ -334,19 +313,9 @@ func (p *Provider) get(ctx context.Context, address string, into any) error {
 }
 
 func (p *Provider) call(r *http.Request) (status int, body []byte, err error) {
-	r.Header.Set("Accept", "application/json")
-	r.Header.Set("User-Agent", "idp-kit")
-	res, err := p.http.Do(r)
+	answer, err := web.Call(p.http, r, maxAnswer)
 	if err != nil {
 		return 0, nil, refuse(Unavailable, "%v", err)
 	}
-	defer func() { _ = res.Body.Close() }()
-	body, err = io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
-	if err != nil {
-		return 0, nil, refuse(Unavailable, "%v", err)
-	}
-	if len(body) > maxAnswer {
-		return 0, nil, refuse(Unavailable, "%s: the answer is too long", r.URL)
-	}
-	return res.StatusCode, body, nil
+	return answer.Status, answer.Body, nil
 }

@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::jwk::Jwk;
 use rand::RngExt;
-use reqwest::{RequestBuilder, StatusCode, header};
+use reqwest::{RequestBuilder, StatusCode};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -17,10 +17,9 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 use url::{Url, form_urlencoded};
 
+use crate::web::{self, clean, safe};
 use crate::{Kind, Person, Refusal, Settings, Trip, Wish, Wrong, token};
 
-/// For one answer.
-const PATIENCE: Duration = Duration::from_secs(10);
 /// Bytes of one answer.
 const MAX_ANSWER: usize = 1 << 20;
 /// How long addresses and keys are kept.
@@ -34,18 +33,6 @@ const KEYS_APART: Duration = Duration::from_secs(30);
 pub(crate) fn refuse<T>(kind: Kind, reason: impl Into<String>) -> Result<T, Refusal> {
     let reason = reason.into();
     Err(Refusal { kind, reason })
-}
-
-/// A foreign text as one short line.
-pub(crate) fn clean(s: &str) -> String {
-    let line: String = s.chars().filter(|c| !c.is_control()).collect();
-    line.trim().chars().take(100).collect()
-}
-
-/// https, or http on this machine: a code and the secret travel over it.
-fn safe(url: &Url) -> bool {
-    let here = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    url.scheme() == "https" || (url.scheme() == "http" && here)
 }
 
 /// What the provider says about itself (OpenID Connect Discovery 1.0).
@@ -116,44 +103,13 @@ impl fmt::Debug for Provider {
 impl Provider {
     /// Checks the settings. Opens no connection.
     pub fn new(mut settings: Settings) -> Result<Provider, Wrong> {
-        for (name, address) in [
-            ("issuer", &settings.issuer),
-            ("redirect", &settings.redirect),
-        ] {
-            let wrong = |why: &str| Err(Wrong(format!("{name} {address:?}: {why}")));
-            match Url::parse(address) {
-                Err(e) => return wrong(&e.to_string()),
-                Ok(u) if !safe(&u) => {
-                    return wrong("needs https (http only on this machine)");
-                }
-                Ok(u)
-                    if u.query().is_some()
-                        || u.fragment().is_some()
-                        || !u.username().is_empty()
-                        || u.password().is_some() =>
-                {
-                    return wrong("without a query, a fragment or a login");
-                }
-                Ok(_) => {}
-            }
-        }
-        if settings.client_id.is_empty() {
-            return Err(Wrong("client id: missing".into()));
-        }
-        if settings.client_secret.0.is_empty() {
-            return Err(Wrong("client secret: missing".into()));
-        }
+        web::fits("issuer", &settings.issuer)?;
+        web::fits("redirect", &settings.redirect)?;
+        web::named(&settings.client_id, &settings.client_secret)?;
         settings.issuer = settings.issuer.trim_end_matches('/').to_owned();
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("idp-kit/", env!("CARGO_PKG_VERSION")))
-            .timeout(PATIENCE)
-            // One would carry the secret somewhere else.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| Wrong(format!("no HTTP client: {e}")))?;
         Ok(Provider {
             settings,
-            http,
+            http: web::client(|c| c)?,
             known: Mutex::default(),
             keys: Mutex::default(),
         })
@@ -243,7 +199,7 @@ impl Provider {
     /// serializer is not Send, and across an await it would keep every server on
     /// several threads from using this.
     fn redemption(&self, about: &About, code: &str, trip: &Trip) -> RequestBuilder {
-        let (id, secret) = (&self.settings.client_id, &self.settings.client_secret.0);
+        let (id, secret) = (&self.settings.client_id, &self.settings.client_secret);
         let mut form = form_urlencoded::Serializer::new(String::new());
         form.append_pair("grant_type", "authorization_code")
             .append_pair("code", code)
@@ -251,16 +207,12 @@ impl Provider {
             .append_pair("code_verifier", &trip.verifier);
         let mut request = self.http.post(&about.token_endpoint);
         if about.basic() {
-            // RFC 6749, 2.3.1: both parts are encoded like a form first.
-            let part = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-            request = request.basic_auth(part(id), Some(part(secret)));
+            request = web::prove(request, id, secret);
         } else {
             form.append_pair("client_id", id)
-                .append_pair("client_secret", secret);
+                .append_pair("client_secret", &secret.0);
         }
-        request
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(form.finish())
+        web::form(request, form.finish())
     }
 
     /// The code for an ID token.
@@ -377,35 +329,11 @@ impl Provider {
     }
 
     async fn call(&self, request: RequestBuilder) -> Result<(StatusCode, Vec<u8>), Refusal> {
-        let away = |e: reqwest::Error| Refusal {
-            kind: Kind::Unavailable,
-            reason: chain(&e),
-        };
-        let request = request.header(header::ACCEPT, "application/json");
-        let mut answer = request.send().await.map_err(away)?;
-        let mut body = vec![];
-        while let Some(part) = answer.chunk().await.map_err(away)? {
-            body.extend_from_slice(&part);
-            if body.len() > MAX_ANSWER {
-                return refuse(
-                    Kind::Unavailable,
-                    format!("{}: the answer is too long", answer.url()),
-                );
-            }
+        match web::call(request, MAX_ANSWER).await {
+            Ok(answer) => Ok((answer.status, answer.body)),
+            Err(e) => refuse(Kind::Unavailable, e),
         }
-        Ok((answer.status(), body))
     }
-}
-
-/// An error with what caused it: reqwest alone says "error sending request".
-fn chain(e: &dyn std::error::Error) -> String {
-    let mut text = e.to_string();
-    let mut next = e.source();
-    while let Some(e) = next {
-        text = format!("{text}: {e}");
-        next = e.source();
-    }
-    text
 }
 
 /// What the browser came back with.

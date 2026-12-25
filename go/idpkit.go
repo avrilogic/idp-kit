@@ -134,17 +134,3 @@ func OwnPath(next string) string {
 	}
 	return next
 }
-
-// clean makes a foreign text one short line.
-func clean(s string) string {
-	s = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s))
-	if r := []rune(s); len(r) > 100 {
-		s = string(r[:100])
-	}
-	return s
-}

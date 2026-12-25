@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+
+	"code.jeanavril.com/jean/idp-kit/go/internal/web"
 )
 
 // leeway: clocks differ.
@@ -83,11 +85,11 @@ func (t *token) read(keys []jose.JSONWebKey, issuer, clientID, nonce string, now
 	}
 	switch {
 	case !slices.Contains(spellings(issuer), text("iss")):
-		return invalid("made by %q", clean(text("iss")))
+		return invalid("made by %q", web.Clean(text("iss")))
 	case !slices.Contains(audience, any(clientID)):
 		return invalid("made for another program")
 	case (len(audience) > 1 || c["azp"] != nil) && text("azp") != clientID:
-		return invalid("made for %q", clean(text("azp")))
+		return invalid("made for %q", web.Clean(text("azp")))
 	case now.After(at("exp").Add(leeway)):
 		return invalid("expired")
 	case now.Add(leeway).Before(at("nbf")):
@@ -97,9 +99,9 @@ func (t *token) read(keys []jose.JSONWebKey, issuer, clientID, nonce string, now
 	case text("sub") == "":
 		return invalid("it names nobody")
 	}
-	who := Person{Issuer: issuer, Subject: text("sub"), Name: clean(text("name"))}
+	who := Person{Issuer: issuer, Subject: text("sub"), Name: web.Clean(text("name"))}
 	if who.Name == "" {
-		who.Name = clean(text("preferred_username"))
+		who.Name = web.Clean(text("preferred_username"))
 	}
 	if c["email_verified"] == true {
 		who.Email = text("email")

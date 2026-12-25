@@ -5,7 +5,8 @@ use jsonwebtoken::jwk::{AlgorithmParameters, Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
 use serde_json::{Map, Value};
 
-use crate::provider::{clean, refuse};
+use crate::provider::refuse;
+use crate::web::clean;
 use crate::{Kind, Person, Refusal};
 
 /// Clocks differ.

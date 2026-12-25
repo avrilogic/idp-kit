@@ -51,10 +51,7 @@ impl Bundle {
             let action = r::Action {
                 level: a.level.into(),
                 on: a.on,
-                proof: a.proof.map(|p| match p {
-                    Proof::Again => r::Proof::Again,
-                    Proof::SecondFactor => r::Proof::SecondFactor,
-                }),
+                proof: a.proof.map(Into::into),
                 person_only: a.person_only,
             };
             (name, action)
@@ -140,7 +137,7 @@ struct Action {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Level {
+pub(crate) enum Level {
     Read,
     Change,
     Manage,
@@ -158,9 +155,18 @@ impl From<Level> for r::Level {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Proof {
+pub(crate) enum Proof {
     Again,
     SecondFactor,
+}
+
+impl From<Proof> for r::Proof {
+    fn from(p: Proof) -> Self {
+        match p {
+            Proof::Again => r::Proof::Again,
+            Proof::SecondFactor => r::Proof::SecondFactor,
+        }
+    }
 }
 
 #[derive(Deserialize)]
