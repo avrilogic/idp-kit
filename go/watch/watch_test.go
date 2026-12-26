@@ -155,6 +155,26 @@ func (p *program) comes(ctx context.Context) (idpkit.Trip, idpkit.Person, error)
 	return trip, who, err
 }
 
+// A comparison takes the announcement away that a callback may be waiting for,
+// so what idp says there counts as one.
+func TestComparedMeanwhile(t *testing.T) {
+	there := provider(t, oidctest.Switches{})
+	signIn, err := idpkit.New(there.Settings(back))
+	if err != nil {
+		t.Fatal(err)
+	}
+	early := &program{t: t, there: there, signIn: signIn}
+	trip, who, err := early.comes(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := started(t, there, &row{})
+	if err := p.Confirm(t.Context(), trip, who); err != nil {
+		t.Fatalf("%v; %q", err, p.log.with(""))
+	}
+	p.is(who.Session, watch.Standing{Is: watch.Goes, Sensitive: true})
+}
+
 func (p *program) signs() idpkit.Person {
 	p.t.Helper()
 	trip, who, err := p.comes(p.t.Context())

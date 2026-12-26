@@ -511,10 +511,13 @@ impl Watched {
         }
         let sessions = self.in_order().into_iter().filter(|(_, one)| !one.hidden);
         let sessions = sessions.map(|(sid, one)| {
+            // One that the program does not name yet is announced by this: its
+            // event is thrown away above.
+            let live = one.redeemed && has.sessions.contains(sid);
             let mut said = json!({
-                "sid": sid, "sub": one.sub, "acr": one.acr, "live": one.redeemed,
+                "sid": sid, "sub": one.sub, "acr": one.acr, "live": live,
             });
-            if !one.redeemed {
+            if !live {
                 said["txn"] = json!(one.txn);
             }
             said

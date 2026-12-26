@@ -255,6 +255,21 @@ async fn sign_ins() {
     .await;
 }
 
+/// A comparison takes the announcement away that a callback may be waiting for,
+/// so what idp says there counts as one.
+#[tokio::test]
+async fn compared_meanwhile() {
+    let there = provider(Switches::default()).await;
+    let sign_in = Provider::new(there.settings(BACK)).unwrap();
+    let (address, trip) = sign_in.begin(Wish::SignIn).await.unwrap();
+    let query = there.visit(&address).await;
+    let person = sign_in.finish(&trip, &query).await.unwrap();
+    let p = started(&there, &Row::default()).await;
+    let got = p.watch.confirm(&trip, &person).await;
+    assert_eq!(got, Ok(()), "{:?}", p.log.with(""));
+    p.is(&person.session, GOES).await;
+}
+
 #[tokio::test]
 async fn spoiled_events() {
     each(cases().events, async |c: Spoiled| {

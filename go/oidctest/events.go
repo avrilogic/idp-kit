@@ -383,9 +383,11 @@ func (p *Provider) compare(r *http.Request) reply {
 		case one.redeemed && time.Since(one.began) > 6*time.Minute && !slices.Contains(has.Sessions, sid):
 			delete(w.sessions, sid)
 		case !one.hidden:
-			said := map[string]any{"sid": sid, "sub": one.sub, "acr": one.acr, "live": one.redeemed}
-			if !one.redeemed {
-				said["txn"] = one.txn
+			// One that the program does not name yet is announced by this: its event
+			// is thrown away above.
+			said := map[string]any{"sid": sid, "sub": one.sub, "acr": one.acr, "live": true}
+			if !one.redeemed || !slices.Contains(has.Sessions, sid) {
+				said["live"], said["txn"] = false, one.txn
 			}
 			sessions = append(sessions, said)
 		}
