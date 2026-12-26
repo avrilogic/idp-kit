@@ -9,8 +9,9 @@
 //	person, err := provider.Finish(ctx, trip, there.Visit(address))
 //
 // It gives rights as well: [Provider.Guard], [Provider.Give]. A program can
-// connect itself with it: [Provider.Line]. And it tells of sessions and accounts:
-// [Provider.Watch], [Provider.EndSession], [Provider.CloseAccount].
+// connect itself with it: [Provider.Line]. It tells of sessions and accounts:
+// [Provider.Watch], [Provider.EndSession], [Provider.CloseAccount]. And it takes a
+// [Password] that was typed in the program, and says yes to every move.
 package oidctest
 
 import (
@@ -23,6 +24,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -87,6 +89,16 @@ type Switches struct {
 	AnswerLost bool `json:"answer_lost"`
 	// MayAsk lets a program without a pairing key wait for [Provider.Approve].
 	MayAsk bool `json:"may_ask"`
+	// RedirectToWeb sends people to its own page after the right password, and to
+	// change it.
+	RedirectToWeb bool `json:"redirect_to_web"`
+	// CodeForAnother answers the right password with the code of somebody else.
+	CodeForAnother bool `json:"code_for_another"`
+	// PushSays, ChallengeSays and PasswordSays are what is said to a program that
+	// pushes a request, brings a password or changes one, instead of doing it.
+	PushSays      *Says `json:"push_says"`
+	ChallengeSays *Says `json:"challenge_says"`
+	PasswordSays  *Says `json:"password_says"`
 }
 
 // Sign says who signs an ID token or an event.
@@ -123,22 +135,24 @@ type Provider struct {
 	program  program
 	watched  watched
 	pushed   map[string]url.Values
+	password string
 	// issuer and at are what it calls itself, if something stands in front of it.
 	issuer, at string
 }
 
 // New starts it on a free port; Close stops it.
 func New() *Provider {
-	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}, given: newGiven(), program: newProgram(), watched: newWatched(), pushed: map[string]url.Values{}}
+	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}, given: newGiven(), program: newProgram(), watched: newWatched(), pushed: map[string]url.Values{}, password: Password}
 	mux := http.NewServeMux()
 	for path, h := range map[string]http.HandlerFunc{
 		"GET " + discovery: p.describe, "GET /keys": p.keys, "GET /authorize": p.authorize, "POST /token": p.token,
 		"GET /ca": p.ca, "POST /par": p.push, "POST " + registerPath: p.register,
+		"POST " + challengePath: p.challenge, "POST " + passwordPath: p.changePassword,
 	} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
-			p.asked[r.URL.Path]++
+			p.count(r.URL.Path, r)
 			h(w, r)
 		})
 	}
@@ -199,7 +213,8 @@ func (p *Provider) ChangeKey() {
 
 // Asked is how often a path was asked for: "/token", "/keys", "/par", the
 // description, "/permissions/manifest", "/permissions/bundle", "/oauth/register",
-// "/oauth/token", "/events/poll", "/events/compare".
+// "/oauth/token", "/events/poll", "/events/compare", "/oauth/challenge",
+// "/oauth/password".
 func (p *Provider) Asked(path string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -249,6 +264,12 @@ func (p *Provider) fill(v any) any {
 			filled[i] = p.fill(filled[i])
 		}
 		return filled
+	case map[string]any:
+		filled := maps.Clone(v)
+		for name := range filled {
+			filled[name] = p.fill(filled[name])
+		}
+		return filled
 	}
 	return v
 }
@@ -269,6 +290,8 @@ func (p *Provider) describe(w http.ResponseWriter, _ *http.Request) {
 		"token_endpoint": p.at + "/token", "jwks_uri": p.at + "/keys", "pushed_authorization_request_endpoint": p.at + "/par",
 		"response_types_supported": []string{"code"}, "id_token_signing_alg_values_supported": []string{"ES256"},
 		"token_endpoint_auth_methods_supported":          []string{"client_secret_basic", "client_secret_post"},
+		"authorization_challenge_endpoint":               p.at + challengePath,
+		"idp_password_endpoint":                          p.at + passwordPath,
 		"authorization_response_iss_parameter_supported": true,
 		"prompt_values_supported":                        []string{"none", "login", "select_account", "create"},
 	}
@@ -298,17 +321,17 @@ func (p *Provider) keys(w http.ResponseWriter, _ *http.Request) {
 func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	// A reference works once, and nothing beside it counts.
-	if reference := q.Get("request_uri"); reference != "" {
+	reference := q.Get("request_uri")
+	if reference != "" {
 		q = p.pushed[reference]
 		delete(p.pushed, reference)
 	}
+	p.given.said["/authorize"] = maps.Clone(q)
 	back := map[string]any{"state": q.Get("state"), "iss": p.issuer}
-	if q.Get("client_id") == ClientID && q.Get("response_type") == "code" && slices.Contains(strings.Fields(q.Get("scope")), "openid") &&
+	// What concerns an account only the program itself may say.
+	if (reference != "" || !q.Has("idp_purpose")) && q.Get("client_id") == ClientID && q.Get("response_type") == "code" && slices.Contains(strings.Fields(q.Get("scope")), "openid") &&
 		q.Get("code_challenge_method") == "S256" && q.Get("code_challenge") != "" && q.Get("nonce") != "" {
-		code := rand.Text()
-		back["code"] = code
-		q.Set("sid", p.signsIn(q))
-		p.codes[code] = q
+		back["code"] = p.code(q)
 	} else {
 		back["error"] = "invalid_request"
 	}
@@ -319,6 +342,14 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", q.Get("redirect_uri")+"?"+answer.Encode())
 	w.WriteHeader(http.StatusSeeOther)
+}
+
+// code signs somebody in for this request, and gives a code for it.
+func (p *Provider) code(q url.Values) string {
+	code := rand.Text()
+	q.Set("sid", p.signsIn(q))
+	p.codes[code] = q
+	return code
 }
 
 // basic is name and password of the header, each encoded like a form (RFC 6749,
@@ -372,6 +403,9 @@ func (p *Provider) claims(began url.Values) map[string]any {
 	}
 	if sid := began.Get("sid"); sid != "" {
 		claims["sid"] = sid
+	}
+	if purpose := began.Get("idp_purpose"); purpose != "" {
+		claims["idp_purpose"] = purpose
 	}
 	p.change(claims, p.switches.Claims)
 	return claims

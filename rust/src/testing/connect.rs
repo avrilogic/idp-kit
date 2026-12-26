@@ -9,7 +9,7 @@ use jsonwebtoken::jwk::Jwk;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde_json::{Value, json};
 
-use super::{CLIENT_ID, CLIENT_SECRET, Common, Shared, TestProvider, basic, now, pairs, say};
+use super::{CLIENT_ID, CLIENT_SECRET, Common, Shared, TestProvider, basic, now, say};
 use crate::key::random;
 
 pub(super) const REGISTER: &str = "/oauth/register";
@@ -217,14 +217,21 @@ pub(super) async fn push(
     body: String,
 ) -> Response {
     let mut shared = shared.lock().expect("nobody panics here");
-    shared.count(PUSH);
-    let form = pairs(&body);
-    if !shared.knows(&headers, &form) {
-        let body = json!({ "error": "invalid_client" });
-        return say(StatusCode::UNAUTHORIZED, &body);
+    let form = shared.hears(PUSH, &body);
+    let says = shared.switches.push_says.clone();
+    if let Some(Some(wrong)) = shared.wrong(&headers, &form, says.as_ref()) {
+        return wrong;
     }
-    let reference = format!("urn:ietf:params:oauth:request_uri:{}", random());
-    shared.pushed.insert(reference.clone(), form);
-    let body = json!({ "request_uri": reference, "expires_in": 60 });
+    let body = json!({ "request_uri": shared.keep(form), "expires_in": 60 });
     say(StatusCode::CREATED, &body)
+}
+
+impl Shared {
+    /// Puts a request down for the browser.
+    pub(super) fn keep(&mut self, mut asked: HashMap<String, String>) -> String {
+        let reference = format!("urn:ietf:params:oauth:request_uri:{}", random());
+        asked.insert("client_id".into(), CLIENT_ID.into());
+        self.pushed.insert(reference.clone(), asked);
+        reference
+    }
 }

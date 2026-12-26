@@ -15,13 +15,15 @@
 //! ```
 //!
 //! It gives rights as well: [`TestProvider::guard`], [`TestProvider::give`]. A
-//! program can connect itself with it: [`TestProvider::line`]. And it tells of
+//! program can connect itself with it: [`TestProvider::line`]. It tells of
 //! sessions and accounts: [`TestProvider::watch`], [`TestProvider::end_session`],
-//! [`TestProvider::close_account`].
+//! [`TestProvider::close_account`]. And it takes a [`PASSWORD`] that was typed in
+//! the program, and says yes to every move.
 
 mod connect;
 mod events;
 mod rights;
+mod typed;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -47,6 +49,7 @@ use crate::Settings;
 pub use connect::CODE;
 pub use events::{Compared, Events};
 pub use rights::Says;
+pub use typed::PASSWORD;
 
 /// The service as the test provider knows it.
 pub const CLIENT_ID: &str = "service";
@@ -97,6 +100,16 @@ pub struct Switches {
     /// Lets a program without a pairing key wait for
     /// [`approve`](TestProvider::approve).
     pub may_ask: bool,
+    /// Sends people to its own page after the right password, and to change it.
+    pub redirect_to_web: bool,
+    /// Answers the right password with the code of somebody else.
+    pub code_for_another: bool,
+    /// What is said to a program that pushes a request, instead of taking it.
+    pub push_says: Option<Says>,
+    /// What is said to one that brings a password, instead of looking at it.
+    pub challenge_says: Option<Says>,
+    /// What is said to one that changes one, instead of doing it.
+    pub password_says: Option<Says>,
 }
 
 /// Who signs an ID token or an event.
@@ -156,6 +169,7 @@ struct Shared {
     key: Key,
     codes: HashMap<String, HashMap<String, String>>,
     pushed: HashMap<String, HashMap<String, String>>,
+    password: String,
     connected: connect::Connected,
     asked: HashMap<&'static str, usize>,
     counter: usize,
@@ -195,6 +209,7 @@ impl TestProvider {
             key: Key::new("k1".into()),
             codes: HashMap::new(),
             pushed: HashMap::new(),
+            password: PASSWORD.into(),
             connected: connect::Connected::default(),
             asked: HashMap::new(),
             counter: 1,
@@ -210,6 +225,8 @@ impl TestProvider {
             .route(connect::CA, get(connect::ca))
             .route(connect::PUSH, post(connect::push))
             .route(connect::REGISTER, post(connect::register))
+            .route(typed::CHALLENGE, post(typed::challenge))
+            .route(typed::CHANGE, post(typed::change))
             .route(rights::MANIFEST, post(rights::manifest))
             .route(rights::BUNDLE, post(rights::bundle))
             .route(events::ABOUT, get(events::about))
@@ -270,7 +287,8 @@ impl TestProvider {
 
     /// How often a path was asked for: `/token`, `/keys`, `/par`, the
     /// description, `/permissions/manifest`, `/permissions/bundle`,
-    /// `/oauth/register`, `/oauth/token`, `/events/poll`, `/events/compare`.
+    /// `/oauth/register`, `/oauth/token`, `/events/poll`, `/events/compare`,
+    /// `/oauth/challenge`, `/oauth/password`.
     pub fn asked(&self, path: &str) -> usize {
         self.shared().asked.get(path).copied().unwrap_or_default()
     }
@@ -319,6 +337,10 @@ impl Shared {
                     .replace("{client}", CLIENT_ID)
             ),
             Value::Array(list) => list.iter().map(|v| self.fill(v)).collect(),
+            Value::Object(all) => {
+                let all = all.iter().map(|(name, v)| (name.clone(), self.fill(v)));
+                Value::Object(all.collect())
+            }
             other => other.clone(),
         }
     }
@@ -329,7 +351,7 @@ impl Shared {
             "iss": self.issuer,
             "sub": "sub-1",
             "aud": CLIENT_ID,
-            "nonce": began["nonce"],
+            "nonce": began.get("nonce"),
             "iat": now(),
             "exp": now() + 120,
             "auth_time": now(),
@@ -343,6 +365,9 @@ impl Shared {
         let said = claims.as_object_mut().expect("an object");
         if let Some(sid) = began.get("sid") {
             said.insert("sid".into(), json!(sid));
+        }
+        if let Some(purpose) = began.get("idp_purpose") {
+            said.insert("idp_purpose".into(), json!(purpose));
         }
         self.change(said, &self.switches.claims);
         claims
@@ -401,6 +426,8 @@ async fn describe(State(shared): State<Common>) -> Response {
         "response_types_supported": ["code"],
         "id_token_signing_alg_values_supported": ["ES256"],
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+        "authorization_challenge_endpoint": format!("{at}{}", typed::CHALLENGE),
+        "idp_password_endpoint": format!("{at}{}", typed::CHANGE),
         "authorization_response_iss_parameter_supported": true,
         "prompt_values_supported": ["none", "login", "select_account", "create"],
     });
@@ -431,30 +458,27 @@ async fn authorize(State(common): State<Common>, RawQuery(query): RawQuery) -> R
     shared.count("/authorize");
     let mut asked = pairs(&query.unwrap_or_default());
     asked.remove("sid");
+    // What concerns an account only the program itself may say.
+    let mut allowed = !asked.contains_key("idp_purpose");
     // A reference works once, and nothing beside it counts.
     if let Some(reference) = asked.get("request_uri") {
         let pushed = shared.pushed.remove(reference);
-        asked = pushed.unwrap_or_default();
+        (asked, allowed) = (pushed.unwrap_or_default(), true);
     }
+    shared.given.said.insert("/authorize", asked.clone());
     let text = |name: &str| asked.get(name).cloned().unwrap_or_default();
     let mut back = Map::new();
     back.insert("state".into(), json!(text("state")));
     back.insert("iss".into(), json!(shared.issuer));
-    let fine = text("client_id") == CLIENT_ID
+    let fine = allowed
+        && text("client_id") == CLIENT_ID
         && text("response_type") == "code"
         && text("scope").split(' ').any(|s| s == "openid")
         && text("code_challenge_method") == "S256"
         && !text("code_challenge").is_empty()
         && !text("nonce").is_empty();
     if fine {
-        shared.counter += 1;
-        let code = format!("code-{}", shared.counter);
-        back.insert("code".into(), json!(code));
-        let mut began = asked.clone();
-        if let Some(sid) = events::signs_in(&common, &mut shared, &began) {
-            began.insert("sid".into(), sid);
-        }
-        shared.codes.insert(code, began);
+        back.insert("code".into(), json!(code(&common, &mut shared, &asked)));
     } else {
         back.insert("error".into(), json!("invalid_request"));
     }
@@ -465,6 +489,18 @@ async fn authorize(State(common): State<Common>, RawQuery(query): RawQuery) -> R
     }
     let to = format!("{}?{}", text("redirect_uri"), query.finish());
     (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response()
+}
+
+/// Signs somebody in for this request, and gives a code for it.
+fn code(common: &Common, shared: &mut Shared, asked: &HashMap<String, String>) -> String {
+    shared.counter += 1;
+    let code = format!("code-{}", shared.counter);
+    let mut began = asked.clone();
+    if let Some(sid) = events::signs_in(common, shared, &began) {
+        began.insert("sid".into(), sid);
+    }
+    shared.codes.insert(code.clone(), began);
+    code
 }
 
 async fn token(State(shared): State<Common>, headers: HeaderMap, body: String) -> Response {

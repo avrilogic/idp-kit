@@ -1,7 +1,7 @@
 //! What the provider for tests tells a program about sessions and accounts.
 //! Whoever signs in has a session, and it lasts until the test ends it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -62,6 +62,13 @@ pub struct Compared {
     pub sessions: Vec<String>,
     /// The accounts that it knows.
     pub accounts: Vec<String>,
+    /// There are no others.
+    #[serde(default)]
+    pub all_accounts: bool,
+    /// Those that administer something there. None: it does not say.
+    pub administrators: Option<Vec<String>>,
+    /// How many accounts it keeps itself. None: it does not say.
+    pub kept_here: Option<u64>,
 }
 
 struct Session {
@@ -269,6 +276,24 @@ impl Shared {
         }
     }
 
+    pub(super) fn is_signed_in(&self, sid: &str) -> bool {
+        self.watched.sessions.contains_key(sid)
+    }
+
+    /// Ends every other session of whoever has this one.
+    pub(super) fn end_others(&mut self, sid: &str) {
+        let all = &self.watched.sessions;
+        let sub = all.get(sid).map(|one| one.sub.clone());
+        let others = all
+            .iter()
+            .filter(|(other, one)| *other != sid && Some(&one.sub) == sub.as_ref());
+        let others: Vec<_> = others.map(|(sid, _)| sid.clone()).collect();
+        for sid in others {
+            self.end(&sid);
+        }
+        self.bell.send_modify(|n| *n += 1);
+    }
+
     pub(super) fn redeemed(&mut self, sid: &str) {
         if let Some(one) = self.watched.sessions.get_mut(sid) {
             one.redeemed = true;
@@ -466,6 +491,11 @@ impl Watched {
         self.sessions.retain(|sid, one| {
             !one.redeemed || one.began.elapsed() <= old || has.sessions.contains(sid)
         });
+        if has.all_accounts {
+            let signed_in: BTreeSet<_> = self.sessions.values().map(|one| &one.sub).collect();
+            let named = |sub: &String| has.accounts.contains(sub) || signed_in.contains(sub);
+            self.accounts.retain(|sub, _| named(sub));
+        }
         let sessions = self.sessions.iter().filter(|(_, one)| !one.hidden);
         let sessions = sessions.map(|(sid, one)| {
             let mut said = json!({

@@ -39,6 +39,7 @@ pub mod rights;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod token;
+mod typed;
 pub mod watch;
 mod web;
 
@@ -50,6 +51,7 @@ use serde::{Deserialize, Serialize};
 
 pub use idp::{About, Accounts, Idp, KeyStore, State, Trouble, Why, usable};
 pub use provider::Provider;
+pub use typed::{Change, Changed, Password, Typed, Typing};
 
 /// Where the provider is and who the service is there.
 #[derive(Debug, Clone)]
@@ -81,7 +83,7 @@ impl fmt::Debug for Secret {
 }
 
 /// What the person wants to do at the provider.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wish {
     /// Sign in; whoever is signed in there comes straight back.
     SignIn,
@@ -89,6 +91,77 @@ pub enum Wish {
     SignUp,
     /// Sign in there again, though they may be signed in: before linking.
     Again,
+    /// Hand an account that the program keeps itself over to idp, if the person
+    /// says yes to it there. They come back with [`Purpose::Move`], and only
+    /// then it is so.
+    Move(Moving),
+    /// Take it back: the program keeps the account itself again.
+    Separate {
+        /// The [`Person::subject`] of the account. Only they can come back from
+        /// this trip, with [`Purpose::Separate`], having signed in there anew.
+        subject: String,
+    },
+}
+
+impl Wish {
+    /// The wish with an address that the sign-in page fills in. It proves
+    /// nothing: somebody else may come back.
+    #[must_use]
+    pub fn hint(self, address: impl Into<String>) -> Hinted {
+        Hinted {
+            wish: self,
+            hint: address.into(),
+        }
+    }
+}
+
+/// A [`Wish`], maybe with an address to fill in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hinted {
+    wish: Wish,
+    hint: String,
+}
+
+impl From<Wish> for Hinted {
+    fn from(wish: Wish) -> Hinted {
+        wish.hint("")
+    }
+}
+
+/// What the program says about an account that moves. What it leaves out, the
+/// person fills in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Moving {
+    /// The address that the account has here. It is needed only if the person
+    /// has no account at idp yet.
+    pub email: Option<String>,
+    /// What it is called here.
+    pub name: Option<String>,
+    /// The hash of its password, argon2id or scrypt in the usual text form,
+    /// `$argon2id$v=19$m=…`. It counts at idp only after the person has typed
+    /// the password there.
+    pub hash: Option<Secret>,
+    /// The account administers something in the program.
+    pub administrative: bool,
+}
+
+/// What somebody said yes to at idp, beyond signing in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Purpose {
+    /// idp keeps the account that they have here from now on.
+    Move,
+    /// idp keeps it no more.
+    Separate,
+}
+
+impl Purpose {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Purpose::Move => "move",
+            Purpose::Separate => "separate",
+        }
+    }
 }
 
 /// What the service keeps between sending the browser away and its coming back.
@@ -105,6 +178,12 @@ pub struct Trip {
     /// does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proves: Option<Proves>,
+    /// What it is for, if not for signing in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<Purpose>,
+    /// Who has to come back from [`Wish::Separate`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 /// Who has to come back from a [`Trip`], and what they have to show there.
@@ -145,6 +224,9 @@ pub struct Person {
     /// How they signed in there (`amr`), such as `pwd` and `otp`. Empty: the
     /// provider does not say.
     pub with: Vec<String>,
+    /// What they said yes to there. None: they signed in, and nothing about an
+    /// account changes.
+    pub purpose: Option<Purpose>,
 }
 
 /// When and with what somebody signed in at the provider.
@@ -176,13 +258,16 @@ impl SignedIn {
     }
 }
 
-/// Nobody is signed in.
+/// Nobody is signed in, and nothing is changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     /// What to tell the person.
     pub kind: Kind,
     /// For the log only: parts of it come from outside.
     pub reason: String,
+    /// A sentence of idp for the person: what is wrong with the new password.
+    /// Only with [`Kind::Weak`], and maybe not even then. Show it as text.
+    pub tell: Option<String>,
 }
 
 /// What a page can say about a [`Refusal`].
@@ -194,7 +279,7 @@ pub enum Kind {
     Unavailable,
     /// The answer does not hold; begin anew.
     Invalid,
-    /// Not who had to prove something. Nothing changes for the session.
+    /// Not who had to come back. Nothing changes for the session.
     SomebodyElse,
     /// They are who they had to be, but did not sign in as was asked for: they
     /// may have to add a passkey or an app there first.
@@ -202,6 +287,18 @@ pub enum Kind {
     /// The provider has not confirmed this sign-in; try again. Only
     /// [`Watch::confirm`](watch::Watch::confirm) says it.
     Unconfirmed,
+    /// The address or the password is wrong. Nobody can tell which.
+    Wrong,
+    /// Too many wrong ones, or too many people at once. Later again, or on idp's
+    /// own page.
+    SlowDown,
+    /// The provider does not offer this, or not to this program. It goes on its
+    /// own page only.
+    NotAllowed,
+    /// The new password is not good enough. [`Refusal::tell`] says why.
+    Weak,
+    /// The provider does not know the session any more. They sign in again.
+    NoSession,
 }
 
 impl fmt::Display for Refusal {
@@ -268,8 +365,24 @@ mod tests {
             nonce: String::new(),
             verifier: String::new(),
             proves: None,
+            purpose: None,
+            subject: None,
         };
         send(provider.begin(Wish::SignIn));
+        send(provider.begin(Wish::Move(Moving::default()).hint("ada")));
+        let from = IpAddr::from([192, 0, 2, 7]);
+        send(provider.sign_in_here(Typing {
+            address: "ada".into(),
+            password: "geheim".into(),
+            from,
+            user_agent: None,
+        }));
+        send(provider.change_password(Change {
+            session: "s".into(),
+            current: "geheim".into(),
+            new: "geheimer".into(),
+            from,
+        }));
         send(provider.prove(guard::Needed::Again, "1"));
         send(provider.finish(&trip, ""));
     }
@@ -290,12 +403,18 @@ mod tests {
                 subject: "geheim".into(),
                 needed: "geheim".into(),
             }),
+            purpose: None,
+            subject: Some("geheim".into()),
         };
+        let wish = Wish::Move(Moving {
+            hash: Some("geheim".into()),
+            ..Moving::default()
+        });
         let provider = Provider::new(settings.clone()).unwrap();
         for text in [
             format!("{settings:?} {settings:#?}"),
             format!("{trip:?} {trip:#?}"),
-            format!("{provider:?}"),
+            format!("{provider:?} {wish:?} {:?}", wish.clone().hint("ada")),
         ] {
             assert!(!text.contains("geheim"), "{text}");
         }

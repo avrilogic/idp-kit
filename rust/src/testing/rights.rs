@@ -35,7 +35,7 @@ pub(super) struct Given {
     manifest: Option<Manifest>,
     people: BTreeMap<String, Vec<String>>,
     version: i64,
-    said: HashMap<&'static str, HashMap<String, String>>,
+    pub said: HashMap<&'static str, HashMap<String, String>>,
 }
 
 impl TestProvider {
@@ -64,8 +64,9 @@ impl TestProvider {
         self.ring();
     }
 
-    /// What a program sent last to `/permissions/manifest` or
-    /// `/permissions/bundle`.
+    /// What a program sent last to `/permissions/manifest`,
+    /// `/permissions/bundle`, `/par`, `/oauth/challenge` or `/oauth/password`.
+    /// For `/authorize` it is the request, pushed or not.
     pub fn said(&self, path: &str) -> HashMap<String, String> {
         let shared = self.shared();
         shared.given.said.get(path).cloned().unwrap_or_default()
@@ -79,6 +80,14 @@ impl TestProvider {
 }
 
 impl Shared {
+    /// Counts a form, and keeps it for [`TestProvider::said`].
+    pub(super) fn hears(&mut self, path: &'static str, body: &str) -> HashMap<String, String> {
+        let form = pairs(body);
+        self.count(path);
+        self.given.said.insert(path, form.clone());
+        form
+    }
+
     /// What goes wrong before anybody looks at the question. The outer none:
     /// nothing. The inner: there is no answer.
     pub(super) fn astray(&self, says: Option<&Says>) -> Option<Option<Response>> {
@@ -90,7 +99,7 @@ impl Shared {
         }
         let says = says?;
         let status = StatusCode::from_u16(says.status).expect("a status");
-        Some(Some(say(status, &says.body)))
+        Some(Some(say(status, &self.fill(&says.body))))
     }
 
     /// The same, or it is not the program that it knows.

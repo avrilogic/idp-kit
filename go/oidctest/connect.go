@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -206,13 +207,19 @@ func thumb(k *jose.JSONWebKey) [sha256.Size]byte {
 }
 
 func (p *Provider) push(w http.ResponseWriter, r *http.Request) {
-	if !p.knows(r) {
-		say(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
+	if wrong := p.wrong(r, p.switches.PushSays, false); wrong != nil {
+		say(w, wrong.status, wrong.body)
 		return
 	}
+	say(w, http.StatusCreated, map[string]any{"request_uri": p.keep(maps.Clone(r.PostForm)), "expires_in": 60})
+}
+
+// keep puts a request down for the browser.
+func (p *Provider) keep(q url.Values) string {
 	reference := "urn:ietf:params:oauth:request_uri:" + web.Random()
-	p.pushed[reference] = r.PostForm
-	say(w, http.StatusCreated, map[string]any{"request_uri": reference, "expires_in": 60})
+	q.Set("client_id", ClientID)
+	p.pushed[reference] = q
+	return reference
 }
 
 func (p *Provider) ca(w http.ResponseWriter, _ *http.Request) {

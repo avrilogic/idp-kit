@@ -25,8 +25,13 @@ pub(crate) fn clock() -> i64 {
 
 /// A foreign text as one short line.
 pub(crate) fn clean(s: &str) -> String {
+    line(s, 100)
+}
+
+/// The same, of at most so many characters.
+pub(crate) fn line(s: &str, most: usize) -> String {
     let line: String = s.chars().filter(|c| !c.is_control()).collect();
-    line.trim().chars().take(100).collect()
+    line.trim().chars().take(most).collect()
 }
 
 /// https, or http on this machine: a code and the secret travel over it.
@@ -69,7 +74,9 @@ pub(crate) fn client(more: impl FnOnce(ClientBuilder) -> ClientBuilder) -> Resul
         .user_agent(concat!("idp-kit/", env!("CARGO_PKG_VERSION")))
         .timeout(PATIENCE)
         // One would carry the secret somewhere else.
-        .redirect(reqwest::redirect::Policy::none());
+        .redirect(reqwest::redirect::Policy::none())
+        // What was typed goes there once.
+        .retry(reqwest::retry::never());
     let client = more(client).build();
     client.map_err(|e| Wrong(format!("no HTTP client: {}", chain(&e))))
 }

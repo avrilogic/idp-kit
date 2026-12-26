@@ -17,5 +17,6 @@
   { "name": "not said when", "needed": "again", "switches": { "claims": { "auth_time": null } }, "want": "not_enough" },
   { "name": "the time as a text", "needed": "again", "switches": { "claims": { "auth_time": "now" } }, "want": "not_enough" },
   { "name": "turned back", "needed": "again", "switches": { "answer": { "code": null, "error": "access_denied" } }, "want": "cancelled" },
-  { "name": "not what it should be", "needed": "again", "switches": { "claims": { "nonce": "another" } }, "want": "invalid" }
+  { "name": "not what it should be", "needed": "again", "switches": { "claims": { "nonce": "another" } }, "want": "invalid" },
+  { "name": "a yes to something else", "needed": "again", "switches": { "claims": { "idp_purpose": "move" } }, "want": "invalid" }
 ]

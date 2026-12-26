@@ -41,7 +41,7 @@ func spellings(issuer string) []string {
 
 // read returns the person the token names, if it is valid (OpenID Connect Core
 // 1.0, 3.1.3.7).
-func (t *token) read(keys []jose.JSONWebKey, issuer, clientID, nonce string, now time.Time) (Person, error) {
+func (t *token) read(keys []jose.JSONWebKey, issuer, clientID string, trip Trip, now time.Time) (Person, error) {
 	invalid := func(format string, args ...any) (Person, error) {
 		return Person{}, refuse(Invalid, "the ID token: "+format, args...)
 	}
@@ -75,14 +75,24 @@ func (t *token) read(keys []jose.JSONWebKey, issuer, clientID, nonce string, now
 		return invalid("expired")
 	case now.Add(leeway).Before(at("nbf")):
 		return invalid("not valid yet")
-	case nonce == "" || text("nonce") != nonce:
+	case trip.Nonce == "" || text("nonce") != trip.Nonce:
 		return invalid("made for another sign-in")
 	case text("sub") == "":
 		return invalid("it names nobody")
 	}
+	// Whoever said yes to something has not just signed in, and the other way
+	// round.
+	switch c["idp_purpose"].(type) {
+	case nil, string:
+		if text("idp_purpose") != string(trip.Purpose) {
+			return invalid("its purpose is %q, and should be %q", web.Clean(text("idp_purpose")), trip.Purpose)
+		}
+	default:
+		return invalid("its purpose is no text")
+	}
 	who := Person{
 		Issuer: issuer, Subject: text("sub"), Name: web.Clean(text("name")), Username: web.Clean(text("preferred_username")),
-		Session: text("sid"),
+		Session: text("sid"), Purpose: trip.Purpose,
 	}
 	with, _ := c["amr"].([]any)
 	for _, one := range with {

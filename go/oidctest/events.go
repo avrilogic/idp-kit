@@ -59,6 +59,11 @@ type Events struct {
 type Compared struct {
 	Sessions []string `json:"sessions"`
 	Accounts []string `json:"accounts"`
+	// AllAccounts: there are no others.
+	AllAccounts bool `json:"all_accounts"`
+	// Administrators and KeptHere are nil if the program does not say it.
+	Administrators []string `json:"administrators"`
+	KeptHere       *int     `json:"kept_here"`
 }
 
 type watched struct {
@@ -377,6 +382,11 @@ func (p *Provider) compare(r *http.Request) reply {
 			}
 			sessions = append(sessions, said)
 		}
+	}
+	if has.AllAccounts {
+		maps.DeleteFunc(w.accounts, func(sub string, _ *account) bool {
+			return !slices.Contains(has.Accounts, sub) && !slices.ContainsFunc(slices.Collect(maps.Values(w.sessions)), func(s *session) bool { return s.sub == sub })
+		})
 	}
 	for sub, one := range w.accounts {
 		said := map[string]any{"sub": sub, "state": one.state}

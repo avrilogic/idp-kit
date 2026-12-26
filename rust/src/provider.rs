@@ -19,8 +19,9 @@ use url::{Url, form_urlencoded};
 use crate::key::random;
 use crate::rights::Needed;
 use crate::token::{KEPT, KeySet, Keys};
+use crate::typed::Words;
 use crate::web::{self, Login, Way, clean, safe};
-use crate::{Kind, Person, Proves, Refusal, Settings, Trip, Wish, Wrong, token};
+use crate::{Hinted, Kind, Person, Proves, Purpose, Refusal, Settings, Trip, Wish, Wrong, token};
 
 /// Bytes of one answer.
 const MAX_ANSWER: usize = 1 << 20;
@@ -34,17 +35,20 @@ const ANEW: &str = "300";
 
 pub(crate) fn refuse<T>(kind: Kind, reason: impl Into<String>) -> Result<T, Refusal> {
     let reason = reason.into();
-    Err(Refusal { kind, reason })
+    let tell = None;
+    Err(Refusal { kind, reason, tell })
 }
 
 /// What the provider says about itself (OpenID Connect Discovery 1.0).
 #[derive(Deserialize)]
-struct About {
+pub(crate) struct About {
     issuer: String,
     authorization_endpoint: String,
     token_endpoint: String,
     jwks_uri: String,
     pushed_authorization_request_endpoint: Option<String>,
+    pub authorization_challenge_endpoint: Option<String>,
+    pub idp_password_endpoint: Option<String>,
     token_endpoint_auth_methods_supported: Option<Vec<String>>,
     prompt_values_supported: Option<Vec<String>>,
     #[serde(default)]
@@ -54,20 +58,21 @@ struct About {
 impl About {
     /// The page to open for a wish. A provider that does not say what it
     /// understands gets what every one does: Google says nothing.
-    fn prompt(&self, wish: Wish) -> Option<&'static str> {
+    fn prompt(&self, wish: &Wish) -> Option<&'static str> {
         let announced = self.prompt_values_supported.as_deref().unwrap_or_default();
         let has = |value: &str| announced.iter().any(|a| a == value);
         match wish {
             Wish::SignUp if has("create") => Some("create"),
             Wish::Again if has("login") => Some("login"),
-            Wish::SignIn | Wish::SignUp if has("login") || has("create") => None,
+            Wish::Again => Some("select_account"),
+            _ if has("login") || has("create") => None,
             _ => Some("select_account"),
         }
     }
 
     /// Whether the secret goes into the header. Said outright: trying both ways
     /// would show the code twice, and it works once.
-    fn basic(&self) -> bool {
+    pub fn basic(&self) -> bool {
         let methods = self.token_endpoint_auth_methods_supported.as_deref();
         methods.is_none_or(|m| {
             m.iter().any(|m| m == "client_secret_basic")
@@ -137,11 +142,45 @@ impl Provider {
         }
     }
 
-    /// Where to send the browser, and what to keep until it is back.
-    pub async fn begin(&self, wish: Wish) -> Result<(String, Trip), Refusal> {
+    /// Where to send the browser, and what to keep until it is back. `wish` is a
+    /// [`Wish`], or one with [`Wish::hint`].
+    ///
+    /// # Errors
+    ///
+    /// [`Kind::Unavailable`], and [`Kind::NotAllowed`] if the provider does not
+    /// let this program move or separate accounts.
+    pub async fn begin(&self, wish: impl Into<Hinted>) -> Result<(String, Trip), Refusal> {
+        let Hinted { wish, hint } = wish.into();
         let about = self.about().await?;
-        let more = about.prompt(wish).map(|prompt| ("prompt", prompt));
-        self.go(&about, more.as_slice(), None).await
+        let mut more = vec![
+            ("prompt", about.prompt(&wish).unwrap_or_default()),
+            ("login_hint", &hint),
+        ];
+        let mut trip = new_trip();
+        match &wish {
+            Wish::SignIn | Wish::SignUp | Wish::Again => {}
+            Wish::Move(account) => {
+                trip.purpose = Some(Purpose::Move);
+                let hash = account.hash.as_ref().map(|hash| hash.0.as_str());
+                more.extend([
+                    ("move_email", account.email.as_deref().unwrap_or_default()),
+                    ("move_name", account.name.as_deref().unwrap_or_default()),
+                    ("move_hash", hash.unwrap_or_default()),
+                ]);
+                if account.administrative {
+                    more.push(("move_administrative", "true"));
+                }
+            }
+            Wish::Separate { subject } => {
+                trip.purpose = Some(Purpose::Separate);
+                trip.subject = Some(subject.clone());
+            }
+        }
+        if let Some(purpose) = trip.purpose {
+            more.push(("idp_purpose", purpose.word()));
+        }
+        more.retain(|(_, value)| !value.is_empty());
+        self.go(&about, &more, trip).await
     }
 
     /// The same for somebody who is signed in here and has to show once more
@@ -157,73 +196,69 @@ impl Provider {
             Needed::SecondFactor => more.push(("acr_values", "2")),
             Needed::Passkey => more.push(("acr_values", "phr")),
         }
-        let proves = Proves {
+        let mut trip = new_trip();
+        trip.proves = Some(Proves {
             subject: subject.to_owned(),
             needed: needed.word().to_owned(),
-        };
-        self.go(&about, &more, Some(proves)).await
+        });
+        self.go(&about, &more, trip).await
+    }
+
+    /// What to ask for on a trip.
+    pub(crate) fn asks<'a>(&'a self, trip: &'a Trip, proof: &'a str) -> Vec<(&'a str, &'a str)> {
+        vec![
+            ("redirect_uri", &self.redirect),
+            ("scope", "openid email profile"),
+            ("state", &trip.state),
+            ("nonce", &trip.nonce),
+            ("code_challenge", proof),
+            ("code_challenge_method", "S256"),
+        ]
     }
 
     async fn go(
         &self,
         about: &About,
-        more: &[(&'static str, &str)],
-        proves: Option<Proves>,
+        more: &[(&str, &str)],
+        trip: Trip,
     ) -> Result<(String, Trip), Refusal> {
-        let trip = Trip {
-            state: random(),
-            nonce: random(),
-            verifier: random(),
-            proves,
-        };
-        let mut page = Url::parse(&about.authorization_endpoint).or_else(|e| {
-            refuse(
-                Kind::Unavailable,
-                format!("{}: {e}", about.authorization_endpoint),
-            )
-        })?;
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(&trip.verifier));
-        let mut asked = vec![
-            ("response_type", "code"),
-            ("redirect_uri", &self.redirect),
-            ("scope", "openid email profile"),
-            ("state", &trip.state),
-            ("nonce", &trip.nonce),
-            ("code_challenge", &challenge),
-            ("code_challenge_method", "S256"),
-        ];
+        let proof = proof(&trip);
+        let mut asked = self.asks(&trip, &proof);
+        asked.push(("response_type", "code"));
         asked.extend(more);
-        let pushed = match &about.pushed_authorization_request_endpoint {
-            Some(address) if self.way.signs() => Some(self.push(address, &asked).await?),
-            _ => None,
-        };
-        let id = ("client_id", self.way.id.as_str());
-        match &pushed {
+        let push = about.pushed_authorization_request_endpoint.as_deref();
+        // What a program says about an account is nothing for the browser, and
+        // idp believes it only from the program itself.
+        let address = if trip.purpose.is_some() || (self.way.signs() && push.is_some()) {
+            let reference = self.push(push, &asked).await?;
             // The browser carries the reference and nothing else.
-            Some(reference) => page
-                .query_pairs_mut()
-                .extend_pairs([id, ("request_uri", reference.as_str())]),
-            None => page
-                .query_pairs_mut()
-                .extend_pairs(&asked)
-                .extend_pairs([id]),
+            self.page(about, &[("request_uri", &reference)])?
+        } else {
+            self.page(about, &asked)?
         };
-        Ok((page.into(), trip))
+        Ok((address, trip))
+    }
+
+    /// Where the browser goes with this.
+    pub(crate) fn page(&self, about: &About, carries: &[(&str, &str)]) -> Result<String, Refusal> {
+        let address = &about.authorization_endpoint;
+        let page = Url::parse(address);
+        let mut page = page.or_else(|e| refuse(Kind::Unavailable, format!("{address}: {e}")))?;
+        page.query_pairs_mut()
+            .append_pair("client_id", &self.way.id)
+            .extend_pairs(carries);
+        Ok(page.into())
     }
 
     /// Puts the request down at the provider (RFC 9126).
-    async fn push(&self, address: &str, asked: &[(&str, &str)]) -> Result<String, Refusal> {
-        let (status, body) = self.post(address, asked, true).await?;
-        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-        match body["request_uri"].as_str() {
-            Some(reference) if status.is_success() => Ok(reference.to_owned()),
-            _ => {
-                let error = clean(body["error"].as_str().unwrap_or_default());
-                refuse(
-                    Kind::Unavailable,
-                    format!("the provider does not take the request: {status} {error:?}"),
-                )
+    async fn push(&self, address: Option<&str>, asked: &[(&str, &str)]) -> Result<String, Refusal> {
+        let address = self.offers(address, "does not take requests from programs")?;
+        let said = Words::read(self.post(address, asked, true).await?);
+        match said.text("request_uri") {
+            reference if said.answer.status.is_success() && !reference.is_empty() => {
+                Ok(reference.to_owned())
             }
+            _ => Err(said.refusal(&[])),
         }
     }
 
@@ -263,17 +298,24 @@ impl Provider {
         let Some(code) = answer.code.filter(|c| !c.is_empty()) else {
             return refuse(Kind::Invalid, "the answer has no code");
         };
-        let raw = self.redeem(&about, &code, trip).await?;
+        self.arrive(&about, trip, &code).await
+    }
+
+    /// Makes a person out of a code.
+    pub(crate) async fn arrive(
+        &self,
+        about: &About,
+        trip: &Trip,
+        code: &str,
+    ) -> Result<Person, Refusal> {
+        let raw = self.redeem(about, code, trip).await?;
         let header = token::header(&raw)?;
-        let keys = self.keys(&about, &header).await?;
-        let person = token::read(
-            &raw,
-            &header,
-            &keys,
-            &about.issuer,
-            &self.way.id,
-            &trip.nonce,
-        )?;
+        let keys = self.keys(about, &header).await?;
+        let person = token::read(&raw, &header, &keys, &about.issuer, &self.way.id, trip)?;
+        if trip.purpose == Some(Purpose::Separate) {
+            let subject = trip.subject.as_deref().unwrap_or_default();
+            back(&person, subject)?;
+        }
         if let Some(proves) = &trip.proves {
             proves.hold(&person)?;
         }
@@ -288,10 +330,10 @@ impl Provider {
             ("redirect_uri", &self.redirect),
             ("code_verifier", &trip.verifier),
         ];
-        let (status, body) = self
-            .post(&about.token_endpoint, &form, about.basic())
-            .await?;
-        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let answer = self.post(&about.token_endpoint, &form, about.basic());
+        let answer = answer.await?;
+        let status = answer.status;
+        let body: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
         if !status.is_success() {
             let kind = if status.is_client_error() {
                 Kind::Invalid
@@ -299,6 +341,7 @@ impl Provider {
                 Kind::Unavailable
             };
             let error = clean(body["error"].as_str().unwrap_or_default());
+            let status = status.as_u16();
             return refuse(kind, format!("the token endpoint says {status} {error:?}"));
         }
         match body["id_token"].as_str() {
@@ -309,7 +352,7 @@ impl Provider {
 
     /// The provider's own description, kept for a while. One request at a time
     /// asks for it: anybody may begin a sign-in.
-    async fn about(&self) -> Result<Arc<About>, Refusal> {
+    pub(crate) async fn about(&self) -> Result<Arc<About>, Refusal> {
         let mut known = self.known.lock().await;
         if let Some((_, about)) = known.about.as_ref().filter(|(at, _)| at.elapsed() < KEPT) {
             return Ok(about.clone());
@@ -388,40 +431,77 @@ impl Provider {
     }
 
     async fn get<T: DeserializeOwned>(&self, address: &str) -> Result<T, Refusal> {
-        let (status, body) = self.call(self.way.http.get(address)).await?;
-        if status != StatusCode::OK {
+        let answer = self.call(self.way.http.get(address)).await?;
+        if answer.status != StatusCode::OK {
+            let status = answer.status.as_u16();
             return refuse(Kind::Unavailable, format!("{address} says {status}"));
         }
-        serde_json::from_slice(&body)
+        serde_json::from_slice(&answer.body)
             .or_else(|e| refuse(Kind::Unavailable, format!("{address}: {e}")))
     }
 
-    async fn call(&self, request: RequestBuilder) -> Result<(StatusCode, Vec<u8>), Refusal> {
-        match self.way.call(request, MAX_ANSWER).await {
-            Ok(answer) => Ok((answer.status, answer.body)),
-            Err(e) => refuse(Kind::Unavailable, e),
-        }
+    async fn call(&self, request: RequestBuilder) -> Result<web::Answer, Refusal> {
+        let answer = self.way.call(request, MAX_ANSWER).await;
+        answer.or_else(|e| refuse(Kind::Unavailable, e))
     }
 
-    async fn post(
+    pub(crate) async fn post(
         &self,
         address: &str,
         form: &[(&str, &str)],
         basic: bool,
-    ) -> Result<(StatusCode, Vec<u8>), Refusal> {
+    ) -> Result<web::Answer, Refusal> {
         match self.way.post(address, form, basic) {
             Ok(request) => self.call(request).await,
             Err(e) => refuse(Kind::Unavailable, e),
         }
     }
+
+    /// The address that the provider named for programs, if one can ask there.
+    pub(crate) fn offers<'a>(
+        &self,
+        address: Option<&'a str>,
+        not: &str,
+    ) -> Result<&'a str, Refusal> {
+        match address.filter(|address| !address.is_empty()) {
+            None => refuse(Kind::NotAllowed, format!("the provider {not}")),
+            Some(address) if self.way.own(address) => Ok(address),
+            Some(address) => {
+                let address = clean(address);
+                let why = format!("the provider names {address:?}, which is not for programs");
+                refuse(Kind::Unavailable, why)
+            }
+        }
+    }
+}
+
+pub(crate) fn new_trip() -> Trip {
+    Trip {
+        state: random(),
+        nonce: random(),
+        verifier: random(),
+        proves: None,
+        purpose: None,
+        subject: None,
+    }
+}
+
+/// What the browser may see of the verifier (RFC 7636).
+pub(crate) fn proof(trip: &Trip) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(&trip.verifier))
+}
+
+fn back(person: &Person, subject: &str) -> Result<(), Refusal> {
+    if subject.is_empty() || person.subject != subject {
+        return refuse(Kind::SomebodyElse, "somebody else came back");
+    }
+    Ok(())
 }
 
 impl Proves {
     /// The provider may not have done what it was asked for.
     fn hold(&self, person: &Person) -> Result<(), Refusal> {
-        if self.subject.is_empty() || person.subject != self.subject {
-            return refuse(Kind::SomebodyElse, "somebody else came back");
-        }
+        back(person, &self.subject)?;
         let needed = self.needed.parse::<Needed>();
         let needed = needed.or_else(|e| refuse(Kind::Invalid, format!("the trip: {e}")))?;
         let now = person.signed_in.now(None);

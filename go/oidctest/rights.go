@@ -70,8 +70,9 @@ func (p *Provider) Take(sub string) {
 	p.given.ring()
 }
 
-// Said is what a program sent last to "/permissions/manifest" or
-// "/permissions/bundle".
+// Said is what a program sent last to "/permissions/manifest",
+// "/permissions/bundle", "/par", "/oauth/challenge" or "/oauth/password". For
+// "/authorize" it is the request, pushed or not.
 func (p *Provider) Said(path string) url.Values {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -91,7 +92,7 @@ func (p *Provider) wrong(r *http.Request, says *Says, known bool) *reply {
 	case p.switches.Down:
 		return &reply{status: http.StatusBadGateway}
 	case says != nil:
-		return &reply{status: says.Status, body: says.Body}
+		return &reply{status: says.Status, body: p.fill(says.Body)}
 	case !known && !p.knows(r):
 		return &reply{status: http.StatusUnauthorized, body: map[string]string{"error": "invalid_client"}}
 	}

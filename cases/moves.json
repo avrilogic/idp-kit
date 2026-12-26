@@ -1,0 +1,39 @@
+[
+  {
+    "name": "an account moves", "wish": "move",
+    "moving": { "email": "ada@old.example", "name": "Ada, there", "hash": "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaA+/", "administrative": true },
+    "asks": { "idp_purpose": "move", "move_email": "ada@old.example", "move_name": "Ada, there", "move_hash": "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaA+/", "move_administrative": "true" },
+    "want": "ok", "purpose": "move"
+  },
+  { "name": "one of which nothing is known", "wish": "move", "asks": { "idp_purpose": "move" }, "want": "ok", "purpose": "move" },
+  { "name": "with another address to fill in", "wish": "move", "hint": "ada@example.org", "moving": { "email": "ada@old.example" }, "asks": { "idp_purpose": "move", "move_email": "ada@old.example", "login_hint": "ada@example.org" }, "want": "ok", "purpose": "move" },
+  { "name": "an account goes back", "wish": "separate", "asks": { "idp_purpose": "separate" }, "want": "ok", "purpose": "separate" },
+  { "name": "with an address to fill in", "wish": "separate", "hint": "ada@example.org", "asks": { "idp_purpose": "separate", "login_hint": "ada@example.org" }, "want": "ok", "purpose": "separate" },
+  { "name": "a sign-in", "wish": "sign_in", "asks": {}, "want": "ok" },
+  { "name": "a sign-in with an address to fill in", "wish": "sign_in", "hint": "ada+notes@example.org", "asks": { "login_hint": "ada+notes@example.org" }, "want": "ok" },
+  { "name": "a sign-up with one", "wish": "sign_up", "hint": "ada@example.org", "asks": { "prompt": "create", "login_hint": "ada@example.org" }, "want": "ok" },
+  { "name": "a new sign-in with one", "wish": "again", "hint": "ada@example.org", "asks": { "prompt": "login", "login_hint": "ada@example.org" }, "want": "ok" },
+
+  { "name": "a move, and the token does not say so", "wish": "move", "switches": { "claims": { "idp_purpose": null } }, "want": "invalid", "reason": "the ID token: its purpose is \"\", and should be \"move\"" },
+  { "name": "a move, and the token is for the way back", "wish": "move", "switches": { "claims": { "idp_purpose": "separate" } }, "want": "invalid", "reason": "the ID token: its purpose is \"separate\", and should be \"move\"" },
+  { "name": "the way back, and the token does not say so", "wish": "separate", "switches": { "claims": { "idp_purpose": null } }, "want": "invalid", "reason": "the ID token: its purpose is \"\", and should be \"separate\"" },
+  { "name": "the way back, and the token is for a move", "wish": "separate", "switches": { "claims": { "idp_purpose": "move" } }, "want": "invalid", "reason": "the ID token: its purpose is \"move\", and should be \"separate\"" },
+  { "name": "a sign-in, and the token is for a move", "wish": "sign_in", "switches": { "claims": { "idp_purpose": "move" } }, "want": "invalid", "reason": "the ID token: its purpose is \"move\", and should be \"\"" },
+  { "name": "a sign-in, and the token is for the way back", "wish": "again", "switches": { "claims": { "idp_purpose": "separate" } }, "want": "invalid", "reason": "the ID token: its purpose is \"separate\", and should be \"\"" },
+  { "name": "a sign-in, and the token is for something new", "wish": "sign_in", "switches": { "claims": { "idp_purpose": "sell" } }, "want": "invalid", "reason": "the ID token: its purpose is \"sell\", and should be \"\"" },
+  { "name": "a purpose that is no text", "wish": "sign_in", "switches": { "claims": { "idp_purpose": true } }, "want": "invalid", "reason": "the ID token: its purpose is no text" },
+  { "name": "a purpose that is empty", "wish": "sign_in", "switches": { "claims": { "idp_purpose": "" } }, "want": "ok" },
+
+  { "name": "somebody else goes back", "wish": "separate", "switches": { "claims": { "sub": "sub-2" } }, "want": "somebody_else", "reason": "somebody else came back" },
+  { "name": "nobody was to go back", "wish": "separate", "subject": "", "want": "somebody_else", "reason": "somebody else came back" },
+  { "name": "whoever moves was not known before", "wish": "move", "switches": { "claims": { "sub": "sub-2" } }, "want": "ok", "purpose": "move" },
+  { "name": "a no to the move", "wish": "move", "switches": { "answer": { "code": null, "error": "access_denied" } }, "want": "cancelled", "reason": "the provider says \"access_denied\"" },
+  { "name": "a no to going back", "wish": "separate", "switches": { "answer": { "code": null, "error": "access_denied" } }, "want": "cancelled", "reason": "the provider says \"access_denied\"" },
+
+  { "name": "moves are not allowed for this program", "wish": "move", "switches": { "push_says": { "status": 400, "body": { "error": "unauthorized_client" } } }, "want": "not_allowed", "reason": "idp says 400, unauthorized_client" },
+  { "name": "a hash that idp does not take", "wish": "move", "switches": { "push_says": { "status": 400, "body": { "error": "invalid_request", "error_description": "move_hash is unknown" } } }, "want": "unavailable", "reason": "idp says 400, invalid_request, move_hash is unknown" },
+  { "name": "it does not know the program", "wish": "separate", "switches": { "push_says": { "status": 401, "body": { "error": "invalid_client" } } }, "want": "unavailable", "reason": "idp says 401, invalid_client" },
+  { "name": "nothing to go on with", "wish": "separate", "switches": { "push_says": { "status": 201, "body": {} } }, "want": "unavailable", "reason": "idp says 201" },
+  { "name": "a provider that takes no such request", "wish": "move", "switches": { "discovery": { "pushed_authorization_request_endpoint": null } }, "want": "not_allowed", "reason": "the provider does not take requests from programs" },
+  { "name": "one that takes them without TLS", "wish": "move", "switches": { "discovery": { "pushed_authorization_request_endpoint": "http://evil.example/par" } }, "want": "unavailable", "reason": "the provider names \"http://evil.example/par\", which is not for programs" }
+]

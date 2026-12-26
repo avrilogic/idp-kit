@@ -67,6 +67,8 @@ type about struct {
 	Token       string   `json:"token_endpoint"`
 	Keys        string   `json:"jwks_uri"`
 	Push        string   `json:"pushed_authorization_request_endpoint"`
+	Challenge   string   `json:"authorization_challenge_endpoint"`
+	Password    string   `json:"idp_password_endpoint"`
 	AuthMethods []string `json:"token_endpoint_auth_methods_supported"`
 	Prompts     []string `json:"prompt_values_supported"`
 	SendsIssuer bool     `json:"authorization_response_iss_parameter_supported"`
@@ -77,11 +79,9 @@ type about struct {
 func (a *about) prompt(wish Wish) string {
 	create, login := slices.Contains(a.Prompts, "create"), slices.Contains(a.Prompts, "login")
 	switch {
-	case wish == SignUp && create:
-		return "create"
-	case wish == Again && login:
-		return "login"
-	case wish != Again && (create || login):
+	case wish.prompt == "create" && create, wish.prompt == "login" && login:
+		return wish.prompt
+	case wish.prompt != "login" && (create || login):
 		return ""
 	}
 	return "select_account"
@@ -120,10 +120,18 @@ func (p *Provider) Begin(ctx context.Context, wish Wish) (address string, trip T
 		return "", Trip{}, err
 	}
 	more := url.Values{}
-	if prompt := a.prompt(wish); prompt != "" {
-		more.Set("prompt", prompt)
+	for name, value := range map[string]string{
+		"prompt": a.prompt(wish), "login_hint": wish.hint, "idp_purpose": string(wish.purpose),
+		"move_email": wish.moving.Email, "move_name": wish.moving.Name, "move_hash": string(wish.moving.Hash),
+	} {
+		if value != "" {
+			more.Set(name, value)
+		}
 	}
-	return p.leave(ctx, a, more, nil)
+	if wish.moving.Administrative {
+		more.Set("move_administrative", "true")
+	}
+	return p.leave(ctx, a, more, Trip{Purpose: wish.purpose, Subject: wish.subject})
 }
 
 // Prove does the same for somebody who is signed in here and has to show once
@@ -143,23 +151,27 @@ func (p *Provider) Prove(ctx context.Context, needed rights.Need, subject string
 	case rights.WithPasskey:
 		more.Set("acr_values", "phr")
 	}
-	return p.leave(ctx, a, more, &Proves{Subject: subject, Needed: needed.String()})
+	return p.leave(ctx, a, more, Trip{Proves: &Proves{Subject: subject, Needed: needed.String()}})
 }
 
-func (p *Provider) leave(ctx context.Context, a *about, more url.Values, proves *Proves) (address string, trip Trip, err error) {
-	page, err := url.Parse(a.Authorize)
-	if err != nil {
-		return "", Trip{}, refuse(Unavailable, "%v", err)
-	}
-	trip = Trip{State: web.Random(), Nonce: web.Random(), Verifier: web.Random(), Proves: proves}
+// packed is the trip with what only this one has, and what to ask for on it.
+func (p *Provider) packed(trip Trip) (Trip, url.Values) {
+	trip.State, trip.Nonce, trip.Verifier = web.Random(), web.Random(), web.Random()
 	challenge := sha256.Sum256([]byte(trip.Verifier))
-	asked := url.Values{
-		"response_type": {"code"}, "redirect_uri": {p.redirect}, "scope": {"openid email profile"},
+	return trip, url.Values{
+		"redirect_uri": {p.redirect}, "scope": {"openid email profile"},
 		"state": {trip.State}, "nonce": {trip.Nonce},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
 	}
+}
+
+func (p *Provider) leave(ctx context.Context, a *about, more url.Values, trip Trip) (string, Trip, error) {
+	trip, asked := p.packed(trip)
+	asked.Set("response_type", "code")
 	maps.Copy(asked, more)
-	if p.way.Signs() && a.Push != "" {
+	// What a program says about an account is nothing for the browser, and idp
+	// believes it only from the program itself.
+	if trip.Purpose != "" || (p.way.Signs() && a.Push != "") {
 		reference, err := p.push(ctx, a.Push, asked)
 		if err != nil {
 			return "", Trip{}, err
@@ -167,26 +179,38 @@ func (p *Provider) leave(ctx context.Context, a *about, more url.Values, proves 
 		// The browser carries the reference and nothing else.
 		asked = url.Values{"request_uri": {reference}}
 	}
-	asked.Set("client_id", p.way.ID)
+	address, err := p.page(a, asked)
+	if err != nil {
+		return "", Trip{}, err
+	}
+	return address, trip, nil
+}
+
+// page is where the browser goes with this.
+func (p *Provider) page(a *about, carries url.Values) (string, error) {
+	page, err := url.Parse(a.Authorize)
+	if err != nil {
+		return "", refuse(Unavailable, "%v", err)
+	}
+	carries.Set("client_id", p.way.ID)
 	q := page.Query()
-	maps.Copy(q, asked)
+	maps.Copy(q, carries)
 	page.RawQuery = q.Encode()
-	return page.String(), trip, nil
+	return page.String(), nil
 }
 
 // push puts the request down at the provider (RFC 9126).
 func (p *Provider) push(ctx context.Context, address string, asked url.Values) (string, error) {
-	status, body, err := p.post(ctx, address, asked, true)
+	if err := p.offers(address, "does not take requests from programs"); err != nil {
+		return "", err
+	}
+	answer, err := p.post(ctx, address, asked, true)
 	if err != nil {
 		return "", err
 	}
-	var said struct {
-		Reference string `json:"request_uri"`
-		Error     string `json:"error"`
-	}
-	_ = json.Unmarshal(body, &said) // nothing to read is said below
-	if status < 200 || status > 299 || said.Reference == "" {
-		return "", refuse(Unavailable, "the provider does not take the request: %d %q", status, web.Clean(said.Error))
+	said := read(answer)
+	if answer.Status < 200 || answer.Status > 299 || said.Reference == "" {
+		return "", said.refusal(nil)
 	}
 	return said.Reference, nil
 }
@@ -227,7 +251,12 @@ func (p *Provider) Finish(ctx context.Context, trip Trip, query string) (Person,
 	case q.Get("code") == "":
 		return Person{}, refuse(Invalid, "the answer has no code")
 	}
-	raw, err := p.redeem(ctx, a, q.Get("code"), trip)
+	return p.arrive(ctx, a, trip, q.Get("code"))
+}
+
+// arrive makes a person out of a code.
+func (p *Provider) arrive(ctx context.Context, a *about, trip Trip, code string) (Person, error) {
+	raw, err := p.redeem(ctx, a, code, trip)
 	if err != nil {
 		return Person{}, err
 	}
@@ -239,8 +268,12 @@ func (p *Provider) Finish(ctx context.Context, trip Trip, query string) (Person,
 	if err != nil {
 		return Person{}, err
 	}
-	who, err := token.read(keys, a.Issuer, p.way.ID, trip.Nonce, time.Now())
-	if err == nil && trip.Proves != nil {
+	who, err := token.read(keys, a.Issuer, p.way.ID, trip, time.Now())
+	switch {
+	case err != nil:
+	case trip.Purpose == Separate && (trip.Subject == "" || who.Subject != trip.Subject):
+		err = refuse(SomebodyElse, "somebody else came back")
+	case trip.Proves != nil:
 		err = trip.Proves.hold(who)
 	}
 	if err != nil {
@@ -271,18 +304,19 @@ func (p *Proves) hold(who Person) error {
 
 // redeem exchanges the code for an ID token.
 func (p *Provider) redeem(ctx context.Context, a *about, code string, trip Trip) (string, error) {
-	status, body, err := p.post(ctx, a.Token, url.Values{
+	answer, err := p.post(ctx, a.Token, url.Values{
 		"grant_type": {"authorization_code"}, "code": {code},
 		"redirect_uri": {p.redirect}, "code_verifier": {trip.Verifier},
 	}, a.basic())
 	if err != nil {
 		return "", err
 	}
+	status := answer.Status
 	var said struct {
 		IDToken string `json:"id_token"`
 		Error   string `json:"error"`
 	}
-	_ = json.Unmarshal(body, &said) // nothing to read is said below
+	_ = json.Unmarshal(answer.Body, &said) // nothing to read is said below
 	switch {
 	case status >= 400 && status < 500:
 		return "", refuse(Invalid, "the token endpoint says %d %q", status, web.Clean(said.Error))
@@ -353,33 +387,33 @@ func (p *Provider) get(ctx context.Context, address string, into any) error {
 	if err != nil {
 		return refuse(Unavailable, "%v", err)
 	}
-	status, body, err := p.call(r)
+	answer, err := p.call(r)
 	if err != nil {
 		return err
 	}
-	if status != http.StatusOK {
-		return refuse(Unavailable, "%s says %d", address, status)
+	if answer.Status != http.StatusOK {
+		return refuse(Unavailable, "%s says %d", address, answer.Status)
 	}
-	if err := json.Unmarshal(body, into); err != nil {
+	if err := json.Unmarshal(answer.Body, into); err != nil {
 		return refuse(Unavailable, "%s: %v", address, err)
 	}
 	return nil
 }
 
-func (p *Provider) call(r *http.Request) (status int, body []byte, err error) {
+func (p *Provider) call(r *http.Request) (web.Answer, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), web.Patience)
 	defer cancel()
 	answer, err := p.way.Call(r.WithContext(ctx), maxAnswer)
 	if err != nil {
-		return 0, nil, refuse(Unavailable, "%v", err)
+		return web.Answer{}, refuse(Unavailable, "%v", err)
 	}
-	return answer.Status, answer.Body, nil
+	return answer, nil
 }
 
-func (p *Provider) post(ctx context.Context, address string, form url.Values, basic bool) (status int, body []byte, err error) {
-	r, err := p.way.Post(ctx, address, form, basic)
+func (p *Provider) post(ctx context.Context, address string, form url.Values, basic bool, typed ...web.Typed) (web.Answer, error) {
+	r, err := p.way.Post(ctx, address, form, basic, typed...)
 	if err != nil {
-		return 0, nil, refuse(Unavailable, "%v", err)
+		return web.Answer{}, refuse(Unavailable, "%v", err)
 	}
 	return p.call(r)
 }

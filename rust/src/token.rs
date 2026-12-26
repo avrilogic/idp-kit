@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use crate::provider::refuse;
 use crate::web::clean;
-use crate::{Kind, Person, Refusal, SignedIn};
+use crate::{Kind, Person, Purpose, Refusal, SignedIn, Trip};
 
 /// Clocks differ.
 const LEEWAY_SECONDS: u64 = 60;
@@ -113,7 +113,7 @@ pub(crate) fn read(
     keys: &[Jwk],
     issuer: &str,
     client_id: &str,
-    nonce: &str,
+    trip: &Trip,
 ) -> Result<Person, Refusal> {
     // Whoever signs both may use one key for both.
     let typ = header.typ.as_deref().unwrap_or_default();
@@ -146,7 +146,7 @@ pub(crate) fn read(
     };
     let text = |name: &str| claims.get(name).and_then(Value::as_str).unwrap_or_default();
 
-    if nonce.is_empty() || text("nonce") != nonce {
+    if trip.nonce.is_empty() || text("nonce") != trip.nonce {
         return invalid("made for another sign-in");
     }
     let several = claims
@@ -158,6 +158,20 @@ pub(crate) fn read(
     }
     if text("sub").is_empty() {
         return invalid("it names nobody");
+    }
+    // Whoever said yes to something has not just signed in, and the other way
+    // round.
+    let purpose = match claims.get("idp_purpose") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(purpose)) => purpose,
+        Some(_) => return invalid("its purpose is no text"),
+    };
+    let wanted = trip.purpose.map(Purpose::word).unwrap_or_default();
+    if purpose != wanted {
+        let purpose = clean(purpose);
+        return invalid(format!(
+            "its purpose is {purpose:?}, and should be {wanted:?}"
+        ));
     }
     let confirmed = claims.get("email_verified") == Some(&Value::Bool(true));
     let some = |s: String| Some(s).filter(|s| !s.is_empty());
@@ -176,6 +190,7 @@ pub(crate) fn read(
             at: claims.get("auth_time").and_then(Value::as_i64),
             strength: clean(text("acr")),
         },
+        purpose: trip.purpose,
     })
 }
 

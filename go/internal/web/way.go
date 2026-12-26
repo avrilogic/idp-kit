@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -46,9 +47,16 @@ func (w *Way) Own(address string) bool {
 	return err == nil && Safe(u) && (!w.Signs() || strings.HasPrefix(address, w.At+"/"))
 }
 
+// Typed is a field of a form with what a person has typed.
+type Typed struct {
+	Name string
+	Text []byte
+}
+
 // Post is a form with the proof of who sends it. With basic a secret goes into
-// the header; RFC 6749, 2.3.1: both parts are encoded like a form first.
-func (w *Way) Post(ctx context.Context, address string, form url.Values, basic bool) (*http.Request, error) {
+// the header; RFC 6749, 2.3.1: both parts are encoded like a form first. Nothing
+// is left of what was typed once it is sent.
+func (w *Way) Post(ctx context.Context, address string, form url.Values, basic bool, typed ...Typed) (*http.Request, error) {
 	switch {
 	case w.Signs():
 		signed, err := w.Key.Assertion(w.ID, w.Issuer)
@@ -62,15 +70,65 @@ func (w *Way) Post(ctx context.Context, address string, form url.Values, basic b
 		form.Set("client_id", w.ID)
 		form.Set("client_secret", w.Secret)
 	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, address, strings.NewReader(form.Encode()))
+	text := form.Encode()
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, address, strings.NewReader(text))
 	if err != nil {
 		return nil, err
+	}
+	if len(typed) > 0 {
+		once := newOnce(text, typed)
+		// Without GetBody nothing sends it a second time by itself.
+		r.Body, r.ContentLength, r.GetBody = once, int64(len(once.text)), nil
 	}
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if basic && !w.Signs() {
 		r.SetBasicAuth(url.QueryEscape(w.ID), url.QueryEscape(w.Secret))
 	}
 	return r, nil
+}
+
+// once is the body of a request that can be read once. Nothing is left of it when
+// it is closed, which the client does in any case, maybe while it still sends.
+type once struct {
+	mu   sync.Mutex
+	text []byte
+	sent int
+}
+
+func newOnce(form string, typed []Typed) *once {
+	size := len(form)
+	for _, field := range typed {
+		size += len("&=") + len(field.Name) + 3*len(field.Text)
+	}
+	text := append(make([]byte, 0, size), form...) // it does not move while it grows
+	for _, field := range typed {
+		text = append(append(append(text, '&'), field.Name...), '=')
+		for _, b := range field.Text {
+			text = append(text, '%', hex[b>>4], hex[b&15])
+		}
+	}
+	return &once{text: text}
+}
+
+const hex = "0123456789ABCDEF"
+
+func (o *once) Read(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.sent == len(o.text) {
+		return 0, io.EOF
+	}
+	n := copy(p, o.text[o.sent:])
+	o.sent += n
+	return n, nil
+}
+
+func (o *once) Close() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	clear(o.text)
+	o.text, o.sent = nil, 0
+	return nil
 }
 
 // Call sends it and reads the answer, up to so many bytes.

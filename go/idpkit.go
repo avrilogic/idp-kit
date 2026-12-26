@@ -22,6 +22,7 @@
 package idpkit
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -58,17 +59,70 @@ func (Secret) LogValue() slog.Value { return slog.StringValue(hidden) }
 // MarshalText writes nothing of it.
 func (Secret) MarshalText() ([]byte, error) { return []byte(hidden), nil }
 
-// Wish is what the person wants to do at the provider.
-type Wish int
+// Wish is what the person wants to do at the provider: [SignIn], [SignUp],
+// [Again], or what [ToMove] and [ToSeparate] return. The zero one is SignIn.
+type Wish struct {
+	prompt, hint string
+	purpose      Purpose
+	subject      string
+	moving       Moving
+}
 
-const (
+var (
 	// SignIn: whoever is signed in there comes straight back.
-	SignIn Wish = iota
+	SignIn = Wish{}
 	// SignUp opens an account there, if there is none yet.
-	SignUp
+	SignUp = Wish{prompt: "create"}
 	// Again asks for a new sign-in there, though they may be signed in: before
 	// linking.
-	Again
+	Again = Wish{prompt: "login"}
+)
+
+// ToMove hands an account that the program keeps itself over to idp, if the
+// person says yes to it there. They come back with [Move] as their Purpose, and
+// only then it is so.
+func ToMove(account Moving) Wish { return Wish{purpose: Move, moving: account} }
+
+// ToSeparate takes it back: the program keeps the account itself again. Only
+// subject can come back from this trip, with [Separate] as their Purpose, having
+// signed in there anew.
+func ToSeparate(subject string) Wish { return Wish{purpose: Separate, subject: subject} }
+
+// Hint is the wish with an address that the sign-in page fills in. It proves
+// nothing: somebody else may come back.
+func (w Wish) Hint(address string) Wish {
+	w.hint = address
+	return w
+}
+
+// Format prints nothing of the account.
+func (w Wish) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "Wish(%s)", cmp.Or(w.prompt, string(w.purpose), "sign in"))
+}
+
+// Moving is what the program says about an account that moves. What it leaves
+// out, the person fills in.
+type Moving struct {
+	// Email is the address that the account has here. It is needed only if the
+	// person has no account at idp yet.
+	Email string
+	Name  string
+	// Hash is the one of its password, argon2id or scrypt in the usual text form,
+	// "$argon2id$v=19$m=…". It counts at idp only after the person has typed the
+	// password there.
+	Hash Secret
+	// Administrative: the account administers something in the program.
+	Administrative bool
+}
+
+// Purpose is what somebody said yes to at idp, beyond signing in.
+type Purpose string
+
+const (
+	// Move: idp keeps the account that they have here from now on.
+	Move Purpose = "move"
+	// Separate: idp keeps it no more.
+	Separate Purpose = "separate"
 )
 
 // Trip is what the service keeps between sending the browser away and its coming
@@ -82,6 +136,10 @@ type Trip struct {
 	Verifier string `json:"verifier"`
 	// Proves: of [Provider.Prove]. Nil: whoever comes back does.
 	Proves *Proves `json:"proves,omitempty"`
+	// Purpose is what it is for, if not for signing in.
+	Purpose Purpose `json:"purpose,omitempty"`
+	// Subject is who has to come back from [ToSeparate].
+	Subject string `json:"subject,omitempty"`
 }
 
 // Proves is who has to come back from a Trip, and what they have to show there.
@@ -121,6 +179,9 @@ type Person struct {
 	// With is how they signed in there (amr), such as "pwd" and "otp". Empty: the
 	// provider does not say.
 	With []string
+	// Purpose is what they said yes to there. Empty: they signed in, and nothing
+	// about an account changes.
+	Purpose Purpose
 }
 
 // SignedIn is when and with what somebody signed in at the provider.
@@ -151,13 +212,16 @@ func (s SignedIn) Now(from netip.Addr) rights.Now {
 	return now
 }
 
-// Refusal: nobody is signed in. Every error of Begin and Finish is one, and of
-// Confirm in package watch.
+// Refusal: nobody is signed in, and nothing is changed. Every error of a
+// [Provider] is one, and of Confirm in package watch.
 type Refusal struct {
 	// Kind is what to tell the person.
 	Kind Kind
 	// Reason is for the log only: parts of it come from outside.
 	Reason string
+	// Tell is a sentence of idp for the person: what is wrong with the new
+	// password. Only with Weak, and maybe empty then. Show it as text.
+	Tell string
 }
 
 func (r *Refusal) Error() string { return r.Reason }
@@ -172,8 +236,7 @@ const (
 	Unavailable Kind = "unavailable"
 	// Invalid: the answer does not hold; begin anew.
 	Invalid Kind = "invalid"
-	// SomebodyElse: not who had to prove something. Nothing changes for the
-	// session.
+	// SomebodyElse: not who had to come back. Nothing changes for the session.
 	SomebodyElse Kind = "somebody_else"
 	// NotEnough: they are who they had to be, but did not sign in as was asked
 	// for. They may have to add a passkey or an app there first.
@@ -181,6 +244,19 @@ const (
 	// Unconfirmed: idp has not confirmed the sign-in over the program's own
 	// connection. Only the watch says so.
 	Unconfirmed Kind = "unconfirmed"
+	// Wrong: the address or the password. Nobody can tell which.
+	Wrong Kind = "wrong"
+	// SlowDown: too many wrong ones, or too many people at once. Later again, or
+	// on idp's own page.
+	SlowDown Kind = "slow_down"
+	// NotAllowed: the provider does not offer this, or not to this program. It
+	// goes on its own page only.
+	NotAllowed Kind = "not_allowed"
+	// Weak: the new password is not good enough. Tell says why.
+	Weak Kind = "weak"
+	// NoSession: the provider does not know the session any more. They sign in
+	// again.
+	NoSession Kind = "no_session"
 )
 
 func refuse(kind Kind, format string, args ...any) error {

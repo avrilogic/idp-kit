@@ -19,15 +19,18 @@ import (
 const Patience = 10 * time.Second
 
 // Clean makes a foreign text one short line.
-func Clean(s string) string {
+func Clean(s string) string { return Line(s, 100) }
+
+// Line makes it one of at most so many characters.
+func Line(s string, most int) string {
 	s = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
 		}
 		return r
 	}, s))
-	if r := []rune(s); len(r) > 100 {
-		s = string(r[:100])
+	if r := []rune(s); len(r) > most {
+		s = string(r[:most])
 	}
 	return s
 }

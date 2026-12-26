@@ -7,9 +7,13 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use idp_kit::guard::{Account, Guard, Mode, Now, Store, StoreError};
-use idp_kit::testing::{CLIENT_ID, CODE, Switches, TestProvider};
-use idp_kit::{About, Accounts, Idp, KeyStore, Kind, Log, State, Trouble, Why, Wish};
+use idp_kit::testing::{CLIENT_ID, CODE, PASSWORD, Switches, TestProvider};
+use idp_kit::{
+    About, Accounts, Change, Changed, Idp, KeyStore, Kind, Log, State, Trouble, Typed, Typing, Why,
+    Wish,
+};
 use serde::Deserialize;
+use serde_json::Map;
 use sha2::{Digest, Sha256};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
@@ -114,6 +118,48 @@ async fn sign_in(there: &TestProvider, idp: &Idp) -> String {
         "sub-1"
     );
     address
+}
+
+/// It signs what it asks for, and trusts no address but idp's own.
+#[tokio::test]
+async fn passwords_with_a_key() {
+    let there = TestProvider::start().await;
+    let types = async |idp: &Idp, password: &str| {
+        let provider = idp.provider().expect("a connection");
+        let typing = Typing {
+            address: "ada@example.org".into(),
+            password: password.into(),
+            from: "192.0.2.7".parse().unwrap(),
+            user_agent: None,
+        };
+        provider.sign_in_here(typing).await
+    };
+    let idp = open(Some(&there.line()), &Memory::default()).await;
+    connected(&idp).await;
+    let Ok(Typed::Person { person, .. }) = types(&idp, PASSWORD).await else {
+        panic!("nobody has come")
+    };
+    let change = Change {
+        session: person.session,
+        current: PASSWORD.into(),
+        new: "another good password".into(),
+        from: "192.0.2.7".parse().unwrap(),
+    };
+    let changed = idp.provider().unwrap().change_password(change).await;
+    assert_eq!(changed, Ok(Changed::Done));
+
+    // Another program, that is told another address.
+    let elsewhere = "https://evil.example/oauth/challenge";
+    let name = "authorization_challenge_endpoint";
+    there.set(Switches {
+        discovery: Map::from_iter([(name.into(), elsewhere.into())]),
+        ..Switches::default()
+    });
+    let idp = open(Some(&there.line()), &Memory::default()).await;
+    connected(&idp).await;
+    let refusal = types(&idp, "another good password").await.unwrap_err();
+    let why = format!("the provider names {elsewhere:?}, which is not for programs");
+    assert_eq!((refusal.kind, refusal.reason), (Kind::Unavailable, why));
 }
 
 #[derive(Deserialize)]
