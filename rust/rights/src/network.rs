@@ -1,6 +1,6 @@
 //! A range of addresses.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 /// A range of addresses: `192.168.0.0/16`.
@@ -64,6 +64,32 @@ impl Network {
             _ => false,
         }
     }
+
+    /// The first address in the range, and the one right after its last; none
+    /// after the last there is.
+    ///
+    /// On the line of all addresses, only at these the answer of a rule can
+    /// change. So whoever compares two states of rights has tried every address
+    /// with these and one that is not known: idp does, before it lets a rule be
+    /// changed.
+    #[must_use]
+    pub fn edges(&self) -> (IpAddr, Option<IpAddr>) {
+        let bits = u32::from(self.bits);
+        match self.address {
+            IpAddr::V4(a) => {
+                let rest = u32::MAX.checked_shr(bits).unwrap_or(0);
+                let next = (a.to_bits() | rest).checked_add(1);
+                let first = Ipv4Addr::from_bits(a.to_bits() & !rest);
+                (first.into(), next.map(|n| Ipv4Addr::from_bits(n).into()))
+            }
+            IpAddr::V6(a) => {
+                let rest = u128::MAX.checked_shr(bits).unwrap_or(0);
+                let next = (a.to_bits() | rest).checked_add(1);
+                let first = Ipv6Addr::from_bits(a.to_bits() & !rest);
+                (first.into(), next.map(|n| Ipv6Addr::from_bits(n).into()))
+            }
+        }
+    }
 }
 
 fn same(a: u128, b: u128, width: u8, bits: u8) -> bool {
@@ -93,6 +119,26 @@ mod tests {
             let address: IpAddr = address.parse().unwrap();
             assert_eq!(network.contains(address), inside, "{address} in {range}");
             assert_eq!(network.to_string(), range);
+        }
+    }
+
+    #[test]
+    fn the_edges_of_a_range() {
+        for (range, first, next) in [
+            ("192.168.10.4/16", "192.168.0.0", "192.169.0.0"),
+            ("10.1.2.3/32", "10.1.2.3", "10.1.2.4"),
+            ("0.0.0.0/0", "0.0.0.0", ""),
+            ("255.255.255.0/24", "255.255.255.0", ""),
+            ("2001:db8::7/32", "2001:db8::", "2001:db9::"),
+            ("::1/128", "::1", "::2"),
+            ("::/0", "::", ""),
+        ] {
+            let network: Network = range.parse().unwrap();
+            let (a, b) = network.edges();
+            assert_eq!(a.to_string(), first, "{range}");
+            assert!(network.contains(a));
+            assert_eq!(b, next.parse().ok(), "{range}");
+            assert!(b.is_none_or(|b| !network.contains(b)));
         }
     }
 
