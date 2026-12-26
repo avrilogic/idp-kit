@@ -162,12 +162,37 @@ func Start(ctx context.Context, manifest []byte, s Settings, store Store) (*Guar
 	if g.mode, err = ParseMode(string(s.Mode)); err != nil {
 		return nil, err
 	}
-	l, err := newLink(g, s, store)
-	if err != nil || g.mode == Own {
-		return g, err
-	}
-	if err := l.takeWhatWasKept(ctx); err != nil {
+	ways, err := wayOf(s)
+	if err != nil {
 		return nil, err
+	}
+	return g.by(ctx, ways, store)
+}
+
+// With does the same for a program that is connected by [idpkit.Idp], or will
+// be: until then everybody is an account of its own, and those of idp may
+// nothing.
+func With(ctx context.Context, idp *idpkit.Idp, manifest []byte, mode Mode, log *slog.Logger, store Store) (*Guard, error) {
+	g, err := WithoutIdp(manifest, log)
+	if err != nil {
+		return nil, err
+	}
+	if g.mode, err = ParseMode(string(mode)); err != nil {
+		return nil, err
+	}
+	return g.by(ctx, idp.Ways(), store)
+}
+
+func (g *Guard) by(ctx context.Context, ways *web.Ways, store Store) (*Guard, error) {
+	if g.mode == Own {
+		return g, nil
+	}
+	l := &link{Guard: g, ways: ways, store: store}
+	// With what was kept, if there is a way already.
+	if way := ways.Now(); way != nil {
+		if err := l.goBy(ctx, way); err != nil {
+			return nil, err
+		}
 	}
 	go l.run(ctx)
 	return g, nil

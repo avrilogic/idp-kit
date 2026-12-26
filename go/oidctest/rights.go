@@ -84,14 +84,15 @@ type reply struct {
 	at     string
 }
 
-// wrong is what goes wrong before anybody looks at the question.
-func (p *Provider) wrong(r *http.Request, says *Says) *reply {
-	switch id, secret, _ := basic(r); {
+// wrong is what goes wrong before anybody looks at the question. Known: the
+// program has proved already who it is.
+func (p *Provider) wrong(r *http.Request, says *Says, known bool) *reply {
+	switch {
 	case p.switches.Down:
 		return &reply{status: http.StatusBadGateway}
 	case says != nil:
 		return &reply{status: says.Status, body: says.Body}
-	case id != ClientID || secret != ClientSecret:
+	case !known && !p.knows(r):
 		return &reply{status: http.StatusUnauthorized, body: map[string]string{"error": "invalid_client"}}
 	}
 	return nil
@@ -123,7 +124,7 @@ func (p *Provider) manifest(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.count(manifestPath, r)
-		if wrong := p.wrong(r, p.switches.ManifestSays); wrong != nil {
+		if wrong := p.wrong(r, p.switches.ManifestSays, false); wrong != nil {
 			return *wrong
 		}
 		text := []byte(r.PostFormValue("manifest"))
@@ -152,16 +153,17 @@ func (p *Provider) bundle(w http.ResponseWriter, r *http.Request) {
 	seconds, _ := strconv.Atoi(r.PostFormValue("wait"))
 	timer := time.NewTimer(time.Duration(seconds) * time.Second)
 	defer timer.Stop()
-	over := false
+	over, known := false, false
 	look := func() (*reply, chan struct{}) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if wrong := p.wrong(r, p.switches.RightsSays); wrong != nil || p.switches.Silent {
+		if wrong := p.wrong(r, p.switches.RightsSays, known); wrong != nil || p.switches.Silent {
 			if wrong == nil {
 				wrong = &reply{}
 			}
 			return wrong, nil
 		}
+		known = true // what a program signed is good for one look
 		if p.given.manifest == nil {
 			return &reply{status: http.StatusNotFound, body: map[string]string{"error": "no manifest is accepted yet"}}, nil
 		}

@@ -17,6 +17,21 @@ if r, ok := errors.AsType[*idpkit.Refusal](err); ok {
 }
 ```
 
+With idp one line is enough, and no secret is carried ([how](../docu/use.md#connecting-with-idp-by-one-line)):
+
+```go
+idp, err := idpkit.Open(ctx, os.Getenv("IDP"), idpkit.About{
+	Redirect: "https://notes.example.org/auth/idp/callback",
+	Software: "field_notes",
+	Version:  "1.4.0",
+}, store, nil) // store: Load and Swap of one text
+
+if provider := idp.Provider(); provider != nil { // nil while it is not connected
+	address, trip, err := provider.Begin(ctx, idpkit.SignIn)
+}
+state, err := idp.Connect(ctx, pasted) // on a page for administrators
+```
+
 What somebody may do, by roles given at idp or by the program's own:
 
 ```go
@@ -33,7 +48,7 @@ if refusal := answer.ForPerson(); refusal != nil {
 }
 ```
 
-`guard.WithoutIdp(manifest, log)` is the same without idp.
+`guard.With(ctx, idp, manifest, mode, log, store)` follows a connection by one line; `guard.WithoutIdp(manifest, log)` is the same without idp.
 
 Package `idpkit`; the only dependency is `go-jose`. Tests: `idpkit/oidctest`.
 What the service has to do itself: `docu/use.md` in the repository.

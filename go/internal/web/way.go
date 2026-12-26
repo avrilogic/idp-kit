@@ -1,0 +1,149 @@
+package web
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+)
+
+const jwtBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+
+// Way is that of one program to its provider: a connection, an address, a name
+// and a proof.
+type Way struct {
+	HTTP *http.Client
+	// At has no slash at its end.
+	At string
+	ID string
+	// Secret is a password that somebody carried there.
+	Secret string
+	// Key is the program's own, instead of a secret. What it signs counts for
+	// this Issuer alone.
+	Key    *Key
+	Issuer string
+	// Lost gets something when the provider does not know the program.
+	Lost chan struct{}
+}
+
+// Format prints nothing that proves.
+func (w *Way) Format(f fmt.State, _ rune) { _, _ = fmt.Fprintf(f, "Way(%s)", w.At) }
+
+// Signs says whether it leads to idp's internal address, where a program that
+// signs asks for everything.
+func (w *Way) Signs() bool { return w.Key != nil }
+
+// Post is a form with the proof of who sends it. With basic a secret goes into
+// the header; RFC 6749, 2.3.1: both parts are encoded like a form first.
+func (w *Way) Post(ctx context.Context, address string, form url.Values, basic bool) (*http.Request, error) {
+	switch {
+	case w.Signs():
+		signed, err := w.Key.Assertion(w.ID, w.Issuer)
+		if err != nil {
+			return nil, fmt.Errorf("the program's own key does not sign: %w", err)
+		}
+		form.Set("client_id", w.ID)
+		form.Set("client_assertion_type", jwtBearer)
+		form.Set("client_assertion", signed)
+	case !basic:
+		form.Set("client_id", w.ID)
+		form.Set("client_secret", w.Secret)
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, address, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if basic && !w.Signs() {
+		r.SetBasicAuth(url.QueryEscape(w.ID), url.QueryEscape(w.Secret))
+	}
+	return r, nil
+}
+
+// Call sends it and reads the answer, up to so many bytes.
+func (w *Way) Call(r *http.Request, most int64) (Answer, error) {
+	answer, err := Call(w.HTTP, r, most)
+	if err == nil && answer.Status == http.StatusUnauthorized && w.Lost != nil {
+		select {
+		case w.Lost <- struct{}{}:
+		default: // it rings already
+		}
+	}
+	return answer, err
+}
+
+// Ways is the way that a program goes at the moment, for whoever has to notice
+// when it is another one.
+type Ways struct {
+	mu   sync.Mutex
+	way  *Way
+	bell chan struct{} // closed when it is another one
+}
+
+// NewWays begins with this one. Nil: the program is not connected.
+func NewWays(way *Way) *Ways { return &Ways{way: way, bell: make(chan struct{})} }
+
+// Now is the way of this moment, or nil.
+func (w *Ways) Now() *Way {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.way
+}
+
+// Set changes it.
+func (w *Ways) Set(way *Way) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.way != way {
+		w.way = way
+		close(w.bell)
+		w.bell = make(chan struct{})
+	}
+}
+
+// Wait is the way, as soon as there is one. Nil: ctx has ended.
+func (w *Ways) Wait(ctx context.Context) *Way {
+	for {
+		w.mu.Lock()
+		way, bell := w.way, w.bell
+		w.mu.Unlock()
+		if way != nil {
+			return way
+		}
+		select {
+		case <-bell:
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// Authority reads the certificates of a CA. No others are believed then.
+func Authority(pem []byte) (*x509.CertPool, error) {
+	ca := x509.NewCertPool()
+	if !ca.AppendCertsFromPEM(pem) {
+		return nil, errors.New("ca: no certificate in PEM")
+	}
+	return ca, nil
+}
+
+// Refused: idp says no, and why.
+func Refused(answer Answer) string {
+	var w struct {
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	_ = json.Unmarshal(answer.Body, &w) // without words there is still the status
+	text := fmt.Sprintf("idp says %d", answer.Status)
+	for _, part := range []string{Clean(w.Error), Clean(w.Description)} {
+		if part != "" {
+			text += ", " + part
+		}
+	}
+	return text
+}

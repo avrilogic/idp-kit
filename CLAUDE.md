@@ -11,7 +11,9 @@ in `jean/idp`.
   dependencies: idp's core uses it.
 - Who decides (`own`, `compare`, `idp`), what is said about a no, and what becomes of idp's answers is in `guard`, with its cases in `cases/guard.json`: the
   lines for the log are the same in both languages, letter by letter. The contract is `specs/004-permissions/contracts/http.md` in `jean/idp`.
-- The kit knows the protocol. No accounts, cookies, pages, stores or settings from the environment: that is where projects differ. For the store there is a
+- Connecting by one line is in `idp.rs` and `idp.go`, with its cases in `cases/line.json` and `cases/pairing.json`; the contract is
+  `specs/012-pairing/contracts/http.md` in `jean/idp`.
+- The kit knows the protocol. No accounts, cookies, pages, stores or settings from the environment: that is where projects differ. For each store there is a
   port of two functions.
 - Few dependencies: `go-jose` in Go, `reqwest` and `jsonwebtoken` in Rust. Look up the newest version before adding or raising one.
 - Secrets cannot be printed; a type that holds one gets a test.

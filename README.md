@@ -3,7 +3,8 @@
 Signs people in, and up, with an OpenID Connect provider, in Go and in Rust. Made for
 Jean's services and [idp](https://code.jeanavril.com/jean/idp), but any provider will do; Google is the other one in use.
 
-With idp it also says **what somebody may do** in the program: by roles that are given at idp ([how](docu/use.md#what-somebody-may-do)).
+With idp a program connects itself **by one line**, without a secret that anybody carries ([how](docu/use.md#connecting-with-idp-by-one-line)), and the kit
+says **what somebody may do** in the program: by roles that are given at idp ([how](docu/use.md#what-somebody-may-do)).
 
 For signing in, the kit is the protocol and nothing else: it finds the provider, says where to send the browser and, when it is back, who came.
 Accounts, sessions, cookies, pages and the database are the service's.

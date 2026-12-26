@@ -17,6 +17,23 @@ match provider.finish(&trip, query).await {
 }
 ```
 
+With idp one line is enough, and no secret is carried ([how](../docu/use.md#connecting-with-idp-by-one-line)):
+
+```rust,ignore
+let about = About {
+    redirect: "https://notes.example.org/auth/idp/callback".into(),
+    software: "field_notes".into(),
+    version: "1.4.0".into(),
+    …
+};
+let idp = Idp::open(line.as_deref(), about, store, log).await?;
+
+if let Some(provider) = idp.provider() { // none while it is not connected
+    let (address, trip) = provider.begin(Wish::SignIn).await?;
+}
+let state = idp.connect(&pasted).await?; // on a page for administrators
+```
+
 What somebody may do, by roles given at idp or by the program's own:
 
 ```rust,ignore
@@ -30,7 +47,7 @@ if let Some(refusal) = answer.for_person() {
 }
 ```
 
-`Guard::own(manifest, log)` is the same without idp. The store is two functions over one row:
+`Guard::with(&idp, manifest, mode, log, store)` follows a connection by one line; `Guard::own(manifest, log)` is the same without idp. The store is two functions over one row:
 
 ```rust,ignore
 impl Store for Rights {

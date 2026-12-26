@@ -8,7 +8,8 @@
 //	address, trip, err := provider.Begin(ctx, idpkit.SignIn)
 //	person, err := provider.Finish(ctx, trip, there.Visit(address))
 //
-// It gives rights as well: [Provider.Guard], [Provider.Give].
+// It gives rights as well: [Provider.Guard], [Provider.Give]. And a program can
+// connect itself with it: [Provider.Line].
 package oidctest
 
 import (
@@ -72,6 +73,11 @@ type Switches struct {
 	Slow int `json:"slow"`
 	// Silent never says anything about them.
 	Silent bool `json:"silent"`
+	// RegisterSays is what is said to a program that registers itself, instead of
+	// doing it.
+	RegisterSays *Says `json:"register_says"`
+	// AnswerLost registers it, and the answer gets lost.
+	AnswerLost bool `json:"answer_lost"`
 }
 
 // Sign says who signs the ID token.
@@ -103,14 +109,19 @@ type Provider struct {
 	codes    map[string]url.Values
 	asked    map[string]int
 	given    given
+	program  program
+	pushed   map[string]url.Values
+	// issuer and at are what it calls itself, if something stands in front of it.
+	issuer, at string
 }
 
 // New starts it on a free port; Close stops it.
 func New() *Provider {
-	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}, given: newGiven()}
+	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}, given: newGiven(), program: newProgram(), pushed: map[string]url.Values{}}
 	mux := http.NewServeMux()
 	for path, h := range map[string]http.HandlerFunc{
 		"GET " + discovery: p.describe, "GET /keys": p.keys, "GET /authorize": p.authorize, "POST /token": p.token,
+		"GET /ca": p.ca, "POST /par": p.push, "POST " + registerPath: p.register,
 	} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			p.mu.Lock()
@@ -122,7 +133,16 @@ func New() *Provider {
 	mux.HandleFunc("POST "+manifestPath, p.manifest)
 	mux.HandleFunc("POST "+bundlePath, p.bundle)
 	p.Server = httptest.NewServer(mux)
+	p.Behind(p.URL, p.URL)
 	return p
+}
+
+// Behind: something stands in front of it, and from now on it calls itself by
+// these names, one for people, one for programs.
+func (p *Provider) Behind(issuer, at string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.issuer, p.at = issuer, at
 }
 
 func newKey() *ecdsa.PrivateKey {
@@ -164,8 +184,9 @@ func (p *Provider) ChangeKey() {
 	p.key = newKey()
 }
 
-// Asked is how often "/token", "/keys", the description,
-// "/permissions/manifest" or "/permissions/bundle" was asked for.
+// Asked is how often "/token", "/keys", "/par", the description,
+// "/permissions/manifest", "/permissions/bundle" or "/oauth/register" was asked
+// for.
 func (p *Provider) Asked(path string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -176,6 +197,9 @@ func (p *Provider) Asked(path string) int {
 // to the service with.
 func (p *Provider) Visit(address string) string {
 	browser := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	p.mu.Lock()
+	address = strings.Replace(address, p.issuer, p.URL, 1)
+	p.mu.Unlock()
 	res, err := browser.Get(address)
 	must(err)
 	defer func() { _ = res.Body.Close() }()
@@ -205,7 +229,7 @@ func (p *Provider) change(said, changes map[string]any) {
 func (p *Provider) fill(v any) any {
 	switch v := v.(type) {
 	case string:
-		return strings.NewReplacer("{issuer}", p.URL, "{client}", ClientID).Replace(v)
+		return strings.NewReplacer("{issuer}", p.issuer, "{client}", ClientID).Replace(v)
 	case []any:
 		filled := slices.Clone(v)
 		for i := range filled {
@@ -228,7 +252,8 @@ func (p *Provider) describe(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	about := map[string]any{
-		"issuer": p.URL, "authorization_endpoint": p.URL + "/authorize", "token_endpoint": p.URL + "/token", "jwks_uri": p.URL + "/keys",
+		"issuer": p.issuer, "authorization_endpoint": p.issuer + "/authorize",
+		"token_endpoint": p.at + "/token", "jwks_uri": p.at + "/keys", "pushed_authorization_request_endpoint": p.at + "/par",
 		"response_types_supported": []string{"code"}, "id_token_signing_alg_values_supported": []string{"ES256"},
 		"token_endpoint_auth_methods_supported":          []string{"client_secret_basic", "client_secret_post"},
 		"authorization_response_iss_parameter_supported": true,
@@ -255,7 +280,12 @@ func (p *Provider) keys(w http.ResponseWriter, _ *http.Request) {
 
 func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	back := map[string]any{"state": q.Get("state"), "iss": p.URL}
+	// A reference works once, and nothing beside it counts.
+	if reference := q.Get("request_uri"); reference != "" {
+		q = p.pushed[reference]
+		delete(p.pushed, reference)
+	}
+	back := map[string]any{"state": q.Get("state"), "iss": p.issuer}
 	if q.Get("client_id") == ClientID && q.Get("response_type") == "code" && slices.Contains(strings.Fields(q.Get("scope")), "openid") &&
 		q.Get("code_challenge_method") == "S256" && q.Get("code_challenge") != "" && q.Get("nonce") != "" {
 		code := rand.Text()
@@ -288,12 +318,9 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(s)
 		return
 	}
-	id, secret, inHeader := basic(r)
-	if !inHeader {
-		id, secret = r.PostFormValue("client_id"), r.PostFormValue("client_secret")
-	}
+	_, _, inHeader := basic(r)
 	formOnly := reflect.DeepEqual(p.switches.Discovery["token_endpoint_auth_methods_supported"], []any{"client_secret_post"})
-	if id != ClientID || secret != ClientSecret || (formOnly && inHeader) {
+	if (formOnly && inHeader) || !p.knows(r) {
 		say(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 		return
 	}
@@ -308,7 +335,7 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().Unix()
 	claims := map[string]any{
-		"iss": p.URL, "sub": "sub-1", "aud": ClientID, "nonce": began.Get("nonce"), "iat": now, "exp": now + 120,
+		"iss": p.issuer, "sub": "sub-1", "aud": ClientID, "nonce": began.Get("nonce"), "iat": now, "exp": now + 120,
 		"email": "ada@example.org", "email_verified": true, "name": "Ada",
 	}
 	p.change(claims, p.switches.Claims)

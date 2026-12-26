@@ -44,6 +44,55 @@ To a provider that announces nothing, such as Google, all three send `prompt=sel
 - `https` only, `http` for this machine; no redirects; 10 s and 1 MB per answer
 - the provider's description and keys are kept for an hour; a provider that is down is asked every 10 s and not by everybody
 
+## Connecting with idp by one line
+
+Needs idp (from the version that knows pairing); any other provider takes the four settings. An administrator of idp makes a **line**, the program gets it,
+once, in its environment or on a page for administrators, and there is nothing else to carry:
+
+```
+https://id.example.org/#at=idp.internal:8861&ca=47DEQpj8…&key=idpp_9bXq0J…
+```
+
+```mermaid
+sequenceDiagram
+    participant A as Administrator
+    participant P as Program with the kit
+    participant I as idp, internal address
+    A->>I: new program, for notes.example.org
+    I-->>A: the line, with a pairing key
+    A->>P: the line
+    P->>P: makes a key of its own, keeps it
+    P->>I: GET /ca, compared with the fingerprint in the line
+    P->>I: pairing key, public key, own addresses
+    I-->>P: 201: this is what you are called
+    Note over P,I: from now on the program signs. The pairing key is used up.
+```
+
+1. **The store** (`KeyStore`): *load* and *swap* of one text, a row in the database. *swap* writes only if the text before still stands there, in one
+   transaction. **What stands in it is a private key**: seal it if the program can seal, and keep it out of what people may export.
+2. `Idp::open` / `idpkit.Open` at the start, with the line if there is one, and what the program says about itself. It does not wait for idp.
+3. `provider()` for each request. None: do not show the button, or say that idp is not connected.
+4. `connect(line)` for a page on which an administrator pastes a line. **Ask for the password again before:** whoever names the idp decides who people are.
+   Show `state()` there.
+5. The guard: `Guard::with` / `guard.With` instead of `start`. It waits for the connection and follows it.
+
+| State | What to say |
+|---|---|
+| `Off` | not connected; here is where a line goes |
+| `Connecting` | it is being tried; below it, for administrators, what hinders it |
+| `Connected` | connected, under this name |
+| `Trouble` `refused` | this line was used before or is too old: make a new one at idp |
+| `other_host` | the line was made for another address |
+| `not_idp` | somebody else answers there: compare the line, then the network |
+| `settings` | idp does not take what the program says about itself: a matter for its developers |
+| `elsewhere` | this is a copy, or the program has moved. A copy gets a line of its own; one that moved is changed at idp |
+| `unknown` | removed at idp: make a new line |
+
+- After the first time the line does not matter any more. It may stay in the environment; one with a **new** pairing key connects anew, with a new key.
+- A copy of the database at another address does not sign anybody in and sends no manifest, until somebody says what it is.
+- A line without a pairing key is for everybody and no secret. It tells a connected program that idp's internal address or its CA is another one.
+- The log says `connected with …`, `not connected with idp yet: …` (it goes on trying) or `not connected with idp: …` (somebody has to do something).
+
 ## What somebody may do
 
 Needs idp; other providers have no such thing. The program says in a **manifest** what can be done in it, and which roles it brings; an administrator gives
@@ -63,7 +112,7 @@ To connect a program:
 1. Write the manifest ([an example](../cases/guard.json), under `manifest`) and build it in as JSON. Raise `version` with every change. A test calls
    `is_asked_for` / `IsAskedFor` with all actions that the code asks for.
 2. Implement the store: *load* and *save* of one text, a row in the database. What stands in it is the kit's business. Moving to another idp: empty it.
-3. Settings: idp's **internal** address, client id and secret as for signing in, the certificate of idp's own CA (`idp backchannel ca`), and who decides.
+3. Settings: idp's **internal** address, client id and secret as for signing in, the certificate of idp's own CA (`idp backchannel ca`), and who decides. With a connection by one line only the last.
 4. Ask `check` instead of looking at roles. The program's own rules ("only one's own notes") stay in the program.
 5. Where something is refused: the words for the person to the page, the line for the log to the log. A page that asks what to show logs nothing.
 
@@ -92,4 +141,5 @@ To connect a program:
 
 Both packages bring a provider for tests, a real server that misbehaves on request: `oidctest` in Go, the feature `testing` in Rust.
 Whoever comes is signed in at once, as `sub-1`, `ada@example.org`, unless the switches say otherwise. It takes every manifest and gives the roles that the test
-gives (`give("sub-1", ["editor"])`); on request it sends old rights, strange ones, another program's, or none.
+gives (`give("sub-1", ["editor"])`); on request it sends old rights, strange ones, another program's, or none. `line()` gives a line with a new pairing key;
+`forget`, `move_program` and the switches `register_says` and `answer_lost` are for what comes later.

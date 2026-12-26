@@ -42,9 +42,10 @@ type Store interface {
 
 type link struct {
 	*Guard
-	http                *http.Client
-	address, id, secret string
-	store               Store
+	ways *web.Ways
+	// way is the one that is used.
+	way   *web.Way
+	store Store
 	// text holds the rights as they came, kept is when this was kept.
 	text []byte
 	kept int64
@@ -52,7 +53,8 @@ type link struct {
 	said string
 }
 
-func newLink(g *Guard, s Settings, store Store) (*link, error) {
+// wayOf is the one way that settings describe.
+func wayOf(s Settings) (*web.Ways, error) {
 	if err := web.Fits("address", s.Address); err != nil {
 		return nil, err
 	}
@@ -61,15 +63,30 @@ func newLink(g *Guard, s Settings, store Store) (*link, error) {
 	}
 	var ca *x509.CertPool
 	if len(s.CA) > 0 {
-		ca = x509.NewCertPool()
-		if !ca.AppendCertsFromPEM(s.CA) {
-			return nil, errors.New("ca: no certificate in PEM")
+		var err error
+		if ca, err = web.Authority(s.CA); err != nil {
+			return nil, err
 		}
 	}
-	return &link{
-		Guard: g, http: web.Client(ca), address: strings.TrimRight(s.Address, "/"),
-		id: s.ClientID, secret: string(s.ClientSecret), store: store,
-	}, nil
+	return web.NewWays(&web.Way{
+		HTTP: web.Client(ca), At: strings.TrimRight(s.Address, "/"), ID: s.ClientID, Secret: string(s.ClientSecret),
+	}), nil
+}
+
+// goBy goes by this way from now on. Rights that were given to the program under
+// another name count no more.
+func (l *link) goBy(ctx context.Context, way *web.Way) error {
+	before := l.way
+	l.way = way
+	if before != nil && before.ID != way.ID {
+		l.mu.Lock()
+		l.bundle = nil
+		l.mu.Unlock()
+	}
+	if l.Bundle() != nil {
+		return nil
+	}
+	return l.takeWhatWasKept(ctx)
 }
 
 func (l *link) takeWhatWasKept(ctx context.Context) error {
@@ -91,14 +108,16 @@ func (l *link) takeWhatWasKept(ctx context.Context) error {
 	if err == nil {
 		bundle, err = rights.Read(kept.Bundle)
 	}
-	if err == nil && bundle.Program != l.id {
+	if err == nil && bundle.Program != l.way.ID {
 		err = fmt.Errorf("they are for %q", web.Clean(bundle.Program))
 	}
 	if err != nil {
 		l.log.Warn("the kept rights are no use: " + err.Error())
 		return nil
 	}
+	l.mu.Lock()
 	l.bundle, l.heard = bundle, *kept.Heard
+	l.mu.Unlock()
 	l.text, l.kept = kept.Bundle, *kept.Heard
 	return nil
 }
@@ -106,6 +125,17 @@ func (l *link) takeWhatWasKept(ctx context.Context) error {
 func (l *link) run(ctx context.Context) {
 	sent, failed := false, 0
 	for ctx.Err() == nil {
+		// Not connected: nobody is asked until that changes.
+		way := l.ways.Wait(ctx)
+		if way == nil {
+			return
+		}
+		if way != l.way {
+			sent = false
+			if err := l.goBy(ctx, way); err != nil {
+				l.log.Warn(err.Error())
+			}
+		}
 		sent = sent || l.introduce(ctx)
 		// What could not be sent is sent again soon.
 		most := wait
@@ -172,13 +202,11 @@ func (l *link) pause(ctx context.Context, failed int) {
 func (l *link) ask(ctx context.Context, path string, form url.Values, patience time.Duration, most int64) (web.Answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, l.address+"/permissions/"+path, strings.NewReader(form.Encode()))
+	r, err := l.way.Post(ctx, l.way.At+"/permissions/"+path, form, true)
 	if err != nil {
 		return web.Answer{}, err
 	}
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	web.Prove(r, l.id, l.secret)
-	return web.Call(l.http, r, most)
+	return l.way.Call(r, most)
 }
 
 // introduce sends the manifest. True: idp has said what it thinks of it. False:
@@ -222,7 +250,7 @@ func (l *link) fetch(ctx context.Context, most time.Duration) (bool, error) {
 		switch {
 		case err != nil:
 			return false, fmt.Errorf("rights that this kit cannot read: %s", web.Clean(err.Error()))
-		case bundle.Program != l.id:
+		case bundle.Program != l.way.ID:
 			return false, fmt.Errorf("rights for another program, %q", web.Clean(bundle.Program))
 		case own != nil && bundle.At.Before(own.At):
 			return false, fmt.Errorf("rights %s are older than ours, %s", bundle.At, own.At)
@@ -255,7 +283,7 @@ func (l *link) fetch(ctx context.Context, most time.Duration) (bool, error) {
 		}
 		return false, nil
 	}
-	return false, errors.New(refused(answer))
+	return false, errors.New(web.Refused(answer))
 }
 
 func (l *link) keep(ctx context.Context, heard int64) error {
@@ -268,28 +296,13 @@ func (l *link) keep(ctx context.Context, heard int64) error {
 }
 
 type words struct {
-	Error       string `json:"error"`
-	Description string `json:"error_description"`
-	Accepted    any    `json:"accepted"`
-	State       string `json:"state"`
-	Version     int64  `json:"version"`
-	Errors      []struct {
+	Accepted any    `json:"accepted"`
+	State    string `json:"state"`
+	Version  int64  `json:"version"`
+	Errors   []struct {
 		At   string `json:"at"`
 		Says string `json:"says"`
 	} `json:"errors"`
-}
-
-// refused: idp says no, and why.
-func refused(answer web.Answer) string {
-	var w words
-	_ = json.Unmarshal(answer.Body, &w) // without words there is still the status
-	text := fmt.Sprintf("idp says %d", answer.Status)
-	for _, part := range []string{web.Clean(w.Error), web.Clean(w.Description)} {
-		if part != "" {
-			text += ", " + part
-		}
-	}
-	return text
 }
 
 // manifestAnswer says whether it was an answer to the manifest, whether it is
@@ -321,14 +334,14 @@ func manifestAnswer(answer web.Answer) (done, trouble bool, text string) {
 		}
 		return true, true, "idp refuses it: " + strings.Join(some, "; ")
 	case http.StatusConflict:
-		text := refused(answer)
+		text := web.Refused(answer)
 		if software, isText := w.Accepted.(string); isText {
 			text += ", it knows " + web.Clean(software)
 		}
 		return true, true, text
 	case http.StatusBadRequest:
-		return true, true, refused(answer)
+		return true, true, web.Refused(answer)
 	}
 	// Too much at once, away, or not set up yet: that can change.
-	return false, true, refused(answer)
+	return false, true, web.Refused(answer)
 }

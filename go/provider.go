@@ -2,11 +2,11 @@ package idpkit
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -34,9 +34,9 @@ const (
 // Provider is one provider, for as long as the service runs. It remembers where
 // things are there, and no person.
 type Provider struct {
-	settings Settings
-	http     *http.Client
-	now      func() time.Time // for what is remembered; tests turn it on
+	issuer, redirect string
+	way              *web.Way
+	now              func() time.Time // for what is remembered; tests turn it on
 
 	// Held while asking, so that one request at a time does: anybody may begin
 	// a sign-in.
@@ -53,7 +53,7 @@ type Provider struct {
 
 // Format prints the provider without the secret.
 func (p *Provider) Format(f fmt.State, _ rune) {
-	_, _ = fmt.Fprintf(f, "Provider(%s)", p.settings.Issuer)
+	_, _ = fmt.Fprintf(f, "Provider(%s)", p.issuer)
 }
 
 // about is what the provider says about itself (OpenID Connect Discovery 1.0).
@@ -62,6 +62,7 @@ type about struct {
 	Authorize   string   `json:"authorization_endpoint"`
 	Token       string   `json:"token_endpoint"`
 	Keys        string   `json:"jwks_uri"`
+	Push        string   `json:"pushed_authorization_request_endpoint"`
 	AuthMethods []string `json:"token_endpoint_auth_methods_supported"`
 	Prompts     []string `json:"prompt_values_supported"`
 	SendsIssuer bool     `json:"authorization_response_iss_parameter_supported"`
@@ -97,16 +98,15 @@ func New(s Settings) (*Provider, error) {
 			return nil, wrong
 		}
 	}
-	s.Issuer = strings.TrimRight(s.Issuer, "/")
-	client := web.Client(nil)
-	client.Timeout = web.Patience
-	return &Provider{settings: s, http: client, now: time.Now}, nil
+	issuer := strings.TrimRight(s.Issuer, "/")
+	way := &web.Way{HTTP: web.Client(nil), At: issuer, ID: s.ClientID, Secret: string(s.ClientSecret)}
+	return over(way, issuer, s.Redirect), nil
 }
 
-func random() string {
-	b := make([]byte, 32)
-	_, _ = rand.Read(b) // never fails
-	return base64.RawURLEncoding.EncodeToString(b)
+// over is the provider at the end of a way. Only the browser goes to its public
+// address, if the way leads elsewhere.
+func over(way *web.Way, issuer, redirect string) *Provider {
+	return &Provider{issuer: issuer, redirect: redirect, way: way, now: time.Now}
 }
 
 // Begin says where to send the browser, and what to keep until it is back.
@@ -119,22 +119,46 @@ func (p *Provider) Begin(ctx context.Context, wish Wish) (address string, trip T
 	if err != nil {
 		return "", Trip{}, refuse(Unavailable, "%v", err)
 	}
-	trip = Trip{State: random(), Nonce: random(), Verifier: random()}
+	trip = Trip{State: web.Random(), Nonce: web.Random(), Verifier: web.Random()}
 	challenge := sha256.Sum256([]byte(trip.Verifier))
-	q := page.Query()
-	q.Set("response_type", "code")
-	q.Set("client_id", p.settings.ClientID)
-	q.Set("redirect_uri", p.settings.Redirect)
-	q.Set("scope", "openid email profile")
-	q.Set("state", trip.State)
-	q.Set("nonce", trip.Nonce)
-	q.Set("code_challenge", base64.RawURLEncoding.EncodeToString(challenge[:]))
-	q.Set("code_challenge_method", "S256")
-	if prompt := a.prompt(wish); prompt != "" {
-		q.Set("prompt", prompt)
+	asked := url.Values{
+		"response_type": {"code"}, "redirect_uri": {p.redirect}, "scope": {"openid email profile"},
+		"state": {trip.State}, "nonce": {trip.Nonce},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
 	}
+	if prompt := a.prompt(wish); prompt != "" {
+		asked.Set("prompt", prompt)
+	}
+	if p.way.Signs() && a.Push != "" {
+		reference, err := p.push(ctx, a.Push, asked)
+		if err != nil {
+			return "", Trip{}, err
+		}
+		// The browser carries the reference and nothing else.
+		asked = url.Values{"request_uri": {reference}}
+	}
+	asked.Set("client_id", p.way.ID)
+	q := page.Query()
+	maps.Copy(q, asked)
 	page.RawQuery = q.Encode()
 	return page.String(), trip, nil
+}
+
+// push puts the request down at the provider (RFC 9126).
+func (p *Provider) push(ctx context.Context, address string, asked url.Values) (string, error) {
+	status, body, err := p.post(ctx, address, asked, true)
+	if err != nil {
+		return "", err
+	}
+	var said struct {
+		Reference string `json:"request_uri"`
+		Error     string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &said) // nothing to read is said below
+	if status < 200 || status > 299 || said.Reference == "" {
+		return "", refuse(Unavailable, "the provider does not take the request: %d %q", status, web.Clean(said.Error))
+	}
+	return said.Reference, nil
 }
 
 // Finish says who came back. The query is the callback's, as it arrived. A trip
@@ -185,29 +209,15 @@ func (p *Provider) Finish(ctx context.Context, trip Trip, query string) (Person,
 	if err != nil {
 		return Person{}, err
 	}
-	return token.read(keys, a.Issuer, p.settings.ClientID, trip.Nonce, time.Now())
+	return token.read(keys, a.Issuer, p.way.ID, trip.Nonce, time.Now())
 }
 
 // redeem exchanges the code for an ID token.
 func (p *Provider) redeem(ctx context.Context, a *about, code string, trip Trip) (string, error) {
-	id, secret := p.settings.ClientID, string(p.settings.ClientSecret)
-	form := url.Values{
+	status, body, err := p.post(ctx, a.Token, url.Values{
 		"grant_type": {"authorization_code"}, "code": {code},
-		"redirect_uri": {p.settings.Redirect}, "code_verifier": {trip.Verifier},
-	}
-	if !a.basic() {
-		form.Set("client_id", id)
-		form.Set("client_secret", secret)
-	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, a.Token, strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", refuse(Unavailable, "%v", err)
-	}
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if a.basic() {
-		web.Prove(r, id, secret)
-	}
-	status, body, err := p.call(r)
+		"redirect_uri": {p.redirect}, "code_verifier": {trip.Verifier},
+	}, a.basic())
 	if err != nil {
 		return "", err
 	}
@@ -248,17 +258,23 @@ func (p *Provider) describe(ctx context.Context) (*about, error) {
 }
 
 func (p *Provider) discover(ctx context.Context) (*about, error) {
-	at := p.settings.Issuer + "/.well-known/openid-configuration"
+	at := p.way.At + "/.well-known/openid-configuration"
 	var a about
 	if err := p.get(ctx, at, &a); err != nil {
 		return nil, err
 	}
-	if strings.TrimRight(a.Issuer, "/") != p.settings.Issuer {
+	if strings.TrimRight(a.Issuer, "/") != p.issuer {
 		return nil, refuse(Unavailable, "%s names the issuer %q", at, web.Clean(a.Issuer))
 	}
 	for _, address := range []string{a.Authorize, a.Token, a.Keys} {
 		if u, err := url.Parse(address); err != nil || !web.Safe(u) {
 			return nil, refuse(Unavailable, "%s names %q, which is not https", at, web.Clean(address))
+		}
+	}
+	// What this program asks for itself stays on the way that it trusts.
+	for _, address := range []string{a.Token, a.Keys, a.Push} {
+		if p.way.Signs() && !strings.HasPrefix(address, p.way.At+"/") {
+			return nil, refuse(Unavailable, "%s does not name its own addresses for programs", at)
 		}
 	}
 	return &a, nil
@@ -313,9 +329,19 @@ func (p *Provider) get(ctx context.Context, address string, into any) error {
 }
 
 func (p *Provider) call(r *http.Request) (status int, body []byte, err error) {
-	answer, err := web.Call(p.http, r, maxAnswer)
+	ctx, cancel := context.WithTimeout(r.Context(), web.Patience)
+	defer cancel()
+	answer, err := p.way.Call(r.WithContext(ctx), maxAnswer)
 	if err != nil {
 		return 0, nil, refuse(Unavailable, "%v", err)
 	}
 	return answer.Status, answer.Body, nil
+}
+
+func (p *Provider) post(ctx context.Context, address string, form url.Values, basic bool) (status int, body []byte, err error) {
+	r, err := p.way.Post(ctx, address, form, basic)
+	if err != nil {
+		return 0, nil, refuse(Unavailable, "%v", err)
+	}
+	return p.call(r)
 }

@@ -75,12 +75,6 @@ func Client(ca *x509.CertPool) *http.Client {
 	return client
 }
 
-// Prove puts name and secret into the header. RFC 6749, 2.3.1: both parts are
-// encoded like a form first.
-func Prove(r *http.Request, id, secret string) {
-	r.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(secret))
-}
-
 // Answer is what came back.
 type Answer struct {
 	Status int
