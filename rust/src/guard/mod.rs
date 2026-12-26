@@ -55,7 +55,7 @@ pub use link::{Store, StoreError};
 pub use manifest::{Manifest, Role};
 
 use crate::rights::{At, Bundle, By, Grant, Rights, Who};
-use crate::web::{clean, clock};
+use crate::web::{self, clean, clock};
 use crate::{Idp, Secret, Wrong};
 
 /// Who decides.
@@ -228,7 +228,17 @@ impl Guard {
         store: impl Store,
     ) -> Result<Guard, Wrong> {
         let inner = Inner::new(manifest, settings.mode, settings.log.clone())?;
-        Guard::by(inner, link::way(settings)?, store).await
+        let Settings {
+            address,
+            client_id,
+            client_secret,
+            ca,
+            ..
+        } = settings;
+        // The guard does not ask who idp is.
+        let issuer = String::new();
+        let ways = web::fixed(&address, client_id, client_secret, ca.as_deref(), issuer)?;
+        Guard::by(inner, ways, store).await
     }
 
     /// The same for a program that is connected by [`Idp`], or will be: until
@@ -247,7 +257,7 @@ impl Guard {
         Guard::by(Inner::new(manifest, mode, log)?, idp.ways(), store).await
     }
 
-    async fn by(inner: Inner, ways: link::Ways, store: impl Store) -> Result<Guard, Wrong> {
+    async fn by(inner: Inner, ways: web::Ways, store: impl Store) -> Result<Guard, Wrong> {
         let inner = Arc::new(inner);
         let task = match inner.mode {
             Mode::Own => None,

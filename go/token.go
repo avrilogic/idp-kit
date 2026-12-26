@@ -3,6 +3,7 @@ package idpkit
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -13,19 +14,11 @@ import (
 // leeway: clocks differ.
 const leeway = time.Minute
 
-// algorithms has no HMAC: such a token would be checked with our own secret, so
-// it proves nothing about who made it.
-var algorithms = []jose.SignatureAlgorithm{
-	jose.ES256, jose.ES384, jose.EdDSA,
-	jose.RS256, jose.RS384, jose.RS512,
-	jose.PS256, jose.PS384, jose.PS512,
-}
-
 // token is an ID token that nobody has checked yet.
 type token struct{ signed *jose.JSONWebSignature }
 
 func parse(raw string) (*token, error) {
-	signed, err := jose.ParseSigned(raw, algorithms)
+	signed, err := jose.ParseSigned(raw, web.Algorithms)
 	if err != nil {
 		return nil, refuse(Invalid, "the ID token: %v", err)
 	}
@@ -35,17 +28,7 @@ func parse(raw string) (*token, error) {
 	return &token{signed}, nil
 }
 
-// fitting are the keys that may have signed it.
-func (t *token) fitting(keys []jose.JSONWebKey) []jose.JSONWebKey {
-	h := t.signed.Signatures[0].Protected
-	var fit []jose.JSONWebKey
-	for _, k := range keys {
-		if k.Use != "enc" && k.IsPublic() && (h.KeyID == "" || k.KeyID == h.KeyID) && (k.Algorithm == "" || k.Algorithm == h.Algorithm) {
-			fit = append(fit, k)
-		}
-	}
-	return fit
-}
+func (t *token) header() jose.Header { return t.signed.Signatures[0].Protected }
 
 // spellings of the issuer in its tokens: Google leaves out the scheme in some,
 // and says so.
@@ -62,14 +45,12 @@ func (t *token) read(keys []jose.JSONWebKey, issuer, clientID, nonce string, now
 	invalid := func(format string, args ...any) (Person, error) {
 		return Person{}, refuse(Invalid, "the ID token: "+format, args...)
 	}
-	var payload []byte
-	for _, k := range keys {
-		if b, err := t.signed.Verify(k); err == nil {
-			payload = b
-			break
-		}
+	// Whoever signs both may use one key for both.
+	if strings.HasSuffix(strings.ToLower(web.Typ(t.header())), "secevent+jwt") {
+		return invalid("it tells of an event, and signs nobody in")
 	}
-	if payload == nil {
+	payload, signed := web.Verified(t.signed, keys)
+	if !signed {
 		return invalid("signed with none of the provider's keys")
 	}
 	// Not into a struct: encoding/json would take "EMAIL" for "email".
@@ -99,11 +80,20 @@ func (t *token) read(keys []jose.JSONWebKey, issuer, clientID, nonce string, now
 	case text("sub") == "":
 		return invalid("it names nobody")
 	}
-	who := Person{Issuer: issuer, Subject: text("sub"), Name: web.Clean(text("name"))}
+	who := Person{
+		Issuer: issuer, Subject: text("sub"), Name: web.Clean(text("name")), Username: web.Clean(text("preferred_username")),
+		Session: text("sid"),
+	}
+	with, _ := c["amr"].([]any)
+	for _, one := range with {
+		if s, ok := one.(string); ok {
+			who.With = append(who.With, web.Clean(s))
+		}
+	}
 	since, _ := c["auth_time"].(float64)
 	who.SignedIn = SignedIn{At: int64(since), Strength: web.Clean(text("acr"))}
 	if who.Name == "" {
-		who.Name = web.Clean(text("preferred_username"))
+		who.Name = who.Username
 	}
 	if c["email_verified"] == true {
 		who.Email = text("email")

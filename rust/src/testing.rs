@@ -14,10 +14,13 @@
 //! # }
 //! ```
 //!
-//! It gives rights as well: [`TestProvider::guard`], [`TestProvider::give`]. And
-//! a program can connect itself with it: [`TestProvider::line`].
+//! It gives rights as well: [`TestProvider::guard`], [`TestProvider::give`]. A
+//! program can connect itself with it: [`TestProvider::line`]. And it tells of
+//! sessions and accounts: [`TestProvider::watch`], [`TestProvider::end_session`],
+//! [`TestProvider::close_account`].
 
 mod connect;
+mod events;
 mod rights;
 
 use std::collections::HashMap;
@@ -42,6 +45,7 @@ use url::form_urlencoded;
 
 use crate::Settings;
 pub use connect::CODE;
+pub use events::{Compared, Events};
 pub use rights::Says;
 
 /// The service as the test provider knows it.
@@ -64,6 +68,8 @@ pub struct Switches {
     pub discovery: Map<String, Value>,
     /// Who signs the ID token.
     pub sign: Sign,
+    /// What the ID token says that it is. Empty: it does not.
+    pub typ: String,
     /// Makes the description longer by so many bytes.
     pub padding: usize,
     /// Answers nothing but errors.
@@ -77,7 +83,10 @@ pub struct Switches {
     pub rights_says: Option<Says>,
     /// What is said about the manifest, instead of taking it.
     pub manifest_says: Option<Says>,
-    /// Says everything about manifest and rights so many milliseconds late.
+    /// What goes wrong with sessions and accounts.
+    pub events: Events,
+    /// Says everything about manifest, rights, sessions and accounts so many
+    /// milliseconds late.
     pub slow: u64,
     /// Never says anything about them.
     pub silent: bool,
@@ -90,17 +99,19 @@ pub struct Switches {
     pub may_ask: bool,
 }
 
-/// Who signs the ID token.
+/// Who signs an ID token or an event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Sign {
-    /// The provider, with its published key.
+    /// The provider, with its key for that.
     #[default]
     Right,
     /// Nobody: `alg` is `none`.
     None,
     /// Whoever knows the service's own secret.
     Secret,
+    /// The provider, with its key for the other of the two.
+    Other,
     /// A key that is not published.
     Unpublished,
     /// A stranger, under the name of the published key.
@@ -124,9 +135,9 @@ impl Key {
         }
     }
 
-    fn sign(&self, claims: &Value) -> String {
+    fn sign(&self, typ: Option<String>, claims: &Value) -> String {
         let mut header = Header::new(Algorithm::ES256);
-        header.kid = Some(self.name.clone());
+        (header.kid, header.typ) = (Some(self.name.clone()), typ);
         jsonwebtoken::encode(&header, claims, &self.private).expect("a token")
     }
 
@@ -143,14 +154,14 @@ struct Shared {
     at: String,
     switches: Switches,
     key: Key,
-    stranger: Key,
     codes: HashMap<String, HashMap<String, String>>,
     pushed: HashMap<String, HashMap<String, String>>,
     connected: connect::Connected,
     asked: HashMap<&'static str, usize>,
     counter: usize,
     given: rights::Given,
-    /// Rings when something about rights is different.
+    watched: events::Watched,
+    /// Rings when something is different.
     bell: watch::Sender<u64>,
 }
 
@@ -177,19 +188,18 @@ impl TestProvider {
         let listener = listener.expect("a free port");
         let port = listener.local_addr().expect("an address").port();
         let base = format!("http://127.0.0.1:{port}");
-        let key = Key::new("k1".into());
         let shared = Arc::new(Mutex::new(Shared {
             issuer: base.clone(),
             at: base.clone(),
             switches: Switches::default(),
-            stranger: Key::new(key.name.clone()),
-            key,
+            key: Key::new("k1".into()),
             codes: HashMap::new(),
             pushed: HashMap::new(),
             connected: connect::Connected::default(),
             asked: HashMap::new(),
             counter: 1,
             given: rights::Given::default(),
+            watched: events::Watched::new(),
             bell: watch::Sender::new(0),
         }));
         let app = Router::new()
@@ -202,6 +212,11 @@ impl TestProvider {
             .route(connect::REGISTER, post(connect::register))
             .route(rights::MANIFEST, post(rights::manifest))
             .route(rights::BUNDLE, post(rights::bundle))
+            .route(events::ABOUT, get(events::about))
+            .route(events::KEYS, get(events::keys))
+            .route(events::GRANT, post(events::grant))
+            .route(events::POLL, post(events::poll))
+            .route(events::COMPARE, post(events::compare))
             .with_state(shared.clone());
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.expect("a server");
@@ -253,9 +268,9 @@ impl TestProvider {
         shared.key = Key::new(format!("k{}", shared.counter));
     }
 
-    /// How often `/token`, `/keys`, `/par`, the description,
-    /// `/permissions/manifest`, `/permissions/bundle` or `/oauth/register` was
-    /// asked for.
+    /// How often a path was asked for: `/token`, `/keys`, `/par`, the
+    /// description, `/permissions/manifest`, `/permissions/bundle`,
+    /// `/oauth/register`, `/oauth/token`, `/events/poll`, `/events/compare`.
     pub fn asked(&self, path: &str) -> usize {
         self.shared().asked.get(path).copied().unwrap_or_default()
     }
@@ -305,6 +320,56 @@ impl Shared {
             ),
             Value::Array(list) => list.iter().map(|v| self.fill(v)).collect(),
             other => other.clone(),
+        }
+    }
+
+    /// What the ID token says of whoever comes for this sign-in.
+    fn claims(&self, began: &HashMap<String, String>) -> Value {
+        let mut claims = json!({
+            "iss": self.issuer,
+            "sub": "sub-1",
+            "aud": CLIENT_ID,
+            "nonce": began["nonce"],
+            "iat": now(),
+            "exp": now() + 120,
+            "auth_time": now(),
+            // They sign in as strongly as is asked for.
+            "acr": began.get("acr_values").map_or("1", String::as_str),
+            "amr": ["pwd"],
+            "email": "ada@example.org",
+            "email_verified": true,
+            "name": "Ada",
+        });
+        let said = claims.as_object_mut().expect("an object");
+        if let Some(sid) = began.get("sid") {
+            said.insert("sid".into(), json!(sid));
+        }
+        self.change(said, &self.switches.claims);
+        claims
+    }
+
+    fn sign(&self, sign: Sign, typ: &str, claims: &Value, right: &Key, other: &Key) -> String {
+        let typ = Some(typ.to_owned()).filter(|typ| !typ.is_empty());
+        match sign {
+            Sign::Right => right.sign(typ, claims),
+            Sign::Other => other.sign(typ, claims),
+            Sign::Unpublished => Key::new("k0".into()).sign(typ, claims),
+            Sign::Stranger => Key::new(right.name.clone()).sign(typ, claims),
+            Sign::Secret => {
+                let key = EncodingKey::from_secret(CLIENT_SECRET.as_bytes()).expect("a key");
+                let mut header = Header::new(Algorithm::HS256);
+                header.typ = typ;
+                jsonwebtoken::encode(&header, claims, &key).expect("a token")
+            }
+            Sign::None => {
+                let part = |v: &Value| URL_SAFE_NO_PAD.encode(v.to_string());
+                let mut header = json!({ "alg": "none" });
+                if let Some(typ) = typ {
+                    header["typ"] = json!(typ);
+                }
+                format!("{}.{}.", part(&header), part(claims))
+            }
+            Sign::Missing => String::new(),
         }
     }
 }
@@ -361,10 +426,11 @@ async fn keys(State(shared): State<Common>) -> Response {
     )
 }
 
-async fn authorize(State(shared): State<Common>, RawQuery(query): RawQuery) -> Response {
-    let mut shared = shared.lock().expect("nobody panics here");
+async fn authorize(State(common): State<Common>, RawQuery(query): RawQuery) -> Response {
+    let mut shared = common.lock().expect("nobody panics here");
     shared.count("/authorize");
     let mut asked = pairs(&query.unwrap_or_default());
+    asked.remove("sid");
     // A reference works once, and nothing beside it counts.
     if let Some(reference) = asked.get("request_uri") {
         let pushed = shared.pushed.remove(reference);
@@ -384,7 +450,11 @@ async fn authorize(State(shared): State<Common>, RawQuery(query): RawQuery) -> R
         shared.counter += 1;
         let code = format!("code-{}", shared.counter);
         back.insert("code".into(), json!(code));
-        shared.codes.insert(code, asked.clone());
+        let mut began = asked.clone();
+        if let Some(sid) = events::signs_in(&common, &mut shared, &began) {
+            began.insert("sid".into(), sid);
+        }
+        shared.codes.insert(code, began);
     } else {
         back.insert("error".into(), json!("invalid_request"));
     }
@@ -430,43 +500,12 @@ async fn token(State(shared): State<Common>, headers: HeaderMap, body: String) -
             &json!({ "error": "invalid_grant" }),
         );
     }
-    let mut claims = json!({
-        "iss": shared.issuer,
-        "sub": "sub-1",
-        "aud": CLIENT_ID,
-        "nonce": began["nonce"],
-        "iat": now(),
-        "exp": now() + 120,
-        "auth_time": now(),
-        // Whoever comes signs in as strongly as is asked for.
-        "acr": began.get("acr_values").map_or("1", String::as_str),
-        "email": "ada@example.org",
-        "email_verified": true,
-        "name": "Ada",
-    });
-    let said = claims.as_object_mut().expect("an object");
-    shared.change(said, &shared.switches.claims);
-    let token = match shared.switches.sign {
-        Sign::Right => shared.key.sign(&claims),
-        Sign::Unpublished => Key::new("k0".into()).sign(&claims),
-        Sign::Stranger => {
-            shared.stranger.name = shared.key.name.clone();
-            shared.stranger.sign(&claims)
-        }
-        Sign::Secret => {
-            let key = EncodingKey::from_secret(CLIENT_SECRET.as_bytes()).expect("a key");
-            jsonwebtoken::encode(&Header::new(Algorithm::HS256), &claims, &key).expect("a token")
-        }
-        Sign::None => {
-            let part = |v: &Value| URL_SAFE_NO_PAD.encode(v.to_string());
-            format!(
-                "{}.{}.",
-                part(&json!({ "alg": "none", "typ": "JWT" })),
-                part(&claims)
-            )
-        }
-        Sign::Missing => String::new(),
-    };
+    if let Some(sid) = began.get("sid") {
+        shared.redeemed(sid);
+    }
+    let claims = shared.claims(&began);
+    let (sign, typ) = (shared.switches.sign, shared.switches.typ.clone());
+    let token = shared.sign(sign, &typ, &claims, &shared.key, &shared.watched.key);
     let mut tokens = json!({ "access_token": "at", "token_type": "Bearer", "expires_in": 120 });
     if !token.is_empty() {
         tokens["id_token"] = json!(token);

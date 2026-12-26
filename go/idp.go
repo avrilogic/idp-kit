@@ -264,7 +264,7 @@ func (i *Idp) Connect(ctx context.Context, text string) (State, error) {
 	}
 }
 
-// Ways is for package guard.
+// Ways is for the packages guard and watch.
 func (i *Idp) Ways() *web.Ways { return i.ways }
 
 func (i *Idp) set(state State, provider *Provider) {

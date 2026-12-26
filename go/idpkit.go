@@ -109,8 +109,18 @@ type Person struct {
 	Email string
 	// Name is for showing, and may be empty.
 	Name string
+	// Username is what they sign in with there, if the provider says it. It can
+	// change hands.
+	Username string
 	// SignedIn: keep it with the session, the guard asks for it.
 	SignedIn SignedIn
+	// Session is the name (sid) of the session at the provider that this sign-in
+	// belongs to: keep it with the session, the watch asks for it. Empty: the
+	// provider does not say.
+	Session string
+	// With is how they signed in there (amr), such as "pwd" and "otp". Empty: the
+	// provider does not say.
+	With []string
 }
 
 // SignedIn is when and with what somebody signed in at the provider.
@@ -141,7 +151,8 @@ func (s SignedIn) Now(from netip.Addr) rights.Now {
 	return now
 }
 
-// Refusal: nobody is signed in. Every error of Begin and Finish is one.
+// Refusal: nobody is signed in. Every error of Begin and Finish is one, and of
+// Confirm in package watch.
 type Refusal struct {
 	// Kind is what to tell the person.
 	Kind Kind
@@ -167,6 +178,9 @@ const (
 	// NotEnough: they are who they had to be, but did not sign in as was asked
 	// for. They may have to add a passkey or an app there first.
 	NotEnough Kind = "not_enough"
+	// Unconfirmed: idp has not confirmed the sign-in over the program's own
+	// connection. Only the watch says so.
+	Unconfirmed Kind = "unconfirmed"
 )
 
 func refuse(kind Kind, format string, args ...any) error {

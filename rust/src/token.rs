@@ -1,9 +1,14 @@
 //! What an ID token is worth (OpenID Connect Core 1.0, 3.1.3.7).
 
+use std::time::Duration;
+
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::jwk::{AlgorithmParameters, Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
+use serde::Deserialize;
 use serde_json::{Map, Value};
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use crate::provider::refuse;
 use crate::web::clean;
@@ -11,10 +16,14 @@ use crate::{Kind, Person, Refusal, SignedIn};
 
 /// Clocks differ.
 const LEEWAY_SECONDS: u64 = 60;
+/// How long addresses and keys of a provider are kept.
+pub(crate) const KEPT: Duration = Duration::from_secs(60 * 60);
+/// A key we do not know fetches the keys anew, but not more often than this.
+const KEYS_APART: Duration = Duration::from_secs(30);
 
 /// No HMAC: such a token would be checked with our own secret, so it proves
 /// nothing about who made it.
-const ALGORITHMS: [Algorithm; 9] = [
+pub(crate) const ALGORITHMS: [Algorithm; 9] = [
     Algorithm::ES256,
     Algorithm::ES384,
     Algorithm::EdDSA,
@@ -38,8 +47,44 @@ pub(crate) fn header(raw: &str) -> Result<Header, Refusal> {
     }
 }
 
+/// As a provider publishes them.
+#[derive(Deserialize)]
+pub(crate) struct KeySet {
+    keys: Vec<Value>,
+}
+
+/// The keys that a provider has published, kept for a while.
+#[derive(Default)]
+pub(crate) struct Keys(Mutex<(Option<Instant>, Vec<Jwk>)>);
+
+impl Keys {
+    /// Those that may have signed something with this header. `fetch` gets the
+    /// list from the provider.
+    pub async fn fitting<E, F: Future<Output = Result<KeySet, E>>>(
+        &self,
+        header: &Header,
+        fetch: impl FnOnce() -> F,
+    ) -> Result<Vec<Jwk>, E> {
+        let mut kept = self.0.lock().await;
+        let (at, list) = &mut *kept;
+        let fit = fitting(list, header);
+        // An old list may hold a key that the provider has withdrawn.
+        let enough = if fit.is_empty() { KEYS_APART } else { KEPT };
+        if at.is_some_and(|at| at.elapsed() < enough) {
+            return Ok(fit);
+        }
+        let keys = fetch().await?.keys.into_iter();
+        // One that this library cannot read is skipped: there may be others.
+        *list = keys
+            .filter_map(|k| serde_json::from_value(k).ok())
+            .collect();
+        *at = Some(Instant::now());
+        Ok(fitting(list, header))
+    }
+}
+
 /// The keys that may have signed a token with this header.
-pub(crate) fn fitting(keys: &[Jwk], header: &Header) -> Vec<Jwk> {
+fn fitting(keys: &[Jwk], header: &Header) -> Vec<Jwk> {
     let alg = serde_json::to_value(header.alg).ok();
     let fits = |k: &&Jwk| {
         !matches!(k.common.public_key_use, Some(PublicKeyUse::Encryption))
@@ -70,6 +115,11 @@ pub(crate) fn read(
     client_id: &str,
     nonce: &str,
 ) -> Result<Person, Refusal> {
+    // Whoever signs both may use one key for both.
+    let typ = header.typ.as_deref().unwrap_or_default();
+    if typ.to_ascii_lowercase().ends_with("secevent+jwt") {
+        return invalid("it tells of an event, and signs nobody in");
+    }
     let mut rules = Validation::new(header.alg);
     rules.set_issuer(&spellings(issuer));
     rules.set_audience(&[client_id]);
@@ -111,11 +161,17 @@ pub(crate) fn read(
     }
     let confirmed = claims.get("email_verified") == Some(&Value::Bool(true));
     let some = |s: String| Some(s).filter(|s| !s.is_empty());
+    let username = some(clean(text("preferred_username")));
+    let with = claims.get("amr").and_then(Value::as_array);
+    let with = with.map(Vec::as_slice).unwrap_or_default().iter();
     Ok(Person {
         issuer: issuer.to_owned(),
         subject: text("sub").to_owned(),
         email: some(text("email").to_owned()).filter(|_| confirmed),
-        name: some(clean(text("name"))).or_else(|| some(clean(text("preferred_username")))),
+        name: some(clean(text("name"))).or_else(|| username.clone()),
+        username,
+        session: text("sid").to_owned(),
+        with: with.filter_map(|s| s.as_str().map(clean)).collect(),
         signed_in: SignedIn {
             at: claims.get("auth_time").and_then(Value::as_i64),
             strength: clean(text("acr")),

@@ -9,12 +9,11 @@ use rand::RngExt;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::watch;
 
-use super::{Inner, Settings};
+use super::Inner;
 use crate::Wrong;
 use crate::rights::Bundle;
-use crate::web::{self, Answer, Login, PATIENCE, Way, clean, clock, refused};
+use crate::web::{Answer, PATIENCE, Way, Ways, clean, clock, refused};
 
 /// So long idp may wait for something new, in seconds.
 const WAIT: u64 = 25;
@@ -46,29 +45,6 @@ pub trait Store: Send + Sync + 'static {
 struct Kept {
     heard: i64,
     bundle: Value,
-}
-
-/// The way to idp. None: the program is not connected with it, at least not
-/// now.
-pub(crate) type Ways = watch::Receiver<Option<Arc<Way>>>;
-
-/// The one way that settings describe.
-pub(super) fn way(settings: Settings) -> Result<Ways, Wrong> {
-    web::fits("address", &settings.address)?;
-    web::named(&settings.client_id, &settings.client_secret)?;
-    let ca = settings.ca.as_deref().map(web::authority).transpose()?;
-    let http = web::client(|client| match ca {
-        None => client,
-        Some(all) => client.tls_certs_only(all),
-    })?;
-    let way = Way {
-        http,
-        at: settings.address.trim_end_matches('/').to_owned(),
-        id: settings.client_id,
-        login: Login::Secret(settings.client_secret),
-        lost: None,
-    };
-    Ok(watch::channel(Some(Arc::new(way))).1)
 }
 
 pub(super) struct Link<S> {

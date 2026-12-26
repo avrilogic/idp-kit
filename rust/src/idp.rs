@@ -533,7 +533,7 @@ impl<S: KeyStore> Worker<S> {
                 let before = self.ways.borrow().clone();
                 let same = before.is_some_and(|way| {
                     way.id == now.client_id
-                        && matches!(&way.login, Login::Key { key, .. } if key.text() == now.key)
+                        && matches!(&way.login, Login::Key(key) if key.text() == now.key)
                 });
                 // Another way only if it is one: a provider remembers things.
                 if !same {
@@ -542,10 +542,8 @@ impl<S: KeyStore> Worker<S> {
                         http: trusting(&now.ca)?,
                         at: line.at,
                         id: now.client_id.clone(),
-                        login: Login::Key {
-                            issuer: line.issuer.clone(),
-                            key: Arc::new(OwnKey::read(&now.key)?),
-                        },
+                        login: Login::Key(Arc::new(OwnKey::read(&now.key)?)),
+                        issuer: line.issuer.clone(),
                         lost: Some(self.lost.clone()),
                     });
                     let redirect = self.about.redirect.clone();

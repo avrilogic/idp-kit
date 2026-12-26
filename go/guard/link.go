@@ -2,7 +2,6 @@ package guard
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,26 +50,6 @@ type link struct {
 	kept int64
 	// said is what was logged last about the manifest.
 	said string
-}
-
-// wayOf is the one way that settings describe.
-func wayOf(s Settings) (*web.Ways, error) {
-	if err := web.Fits("address", s.Address); err != nil {
-		return nil, err
-	}
-	if err := web.Named(s.ClientID, string(s.ClientSecret)); err != nil {
-		return nil, err
-	}
-	var ca *x509.CertPool
-	if len(s.CA) > 0 {
-		var err error
-		if ca, err = web.Authority(s.CA); err != nil {
-			return nil, err
-		}
-	}
-	return web.NewWays(&web.Way{
-		HTTP: web.Client(ca), At: strings.TrimRight(s.Address, "/"), ID: s.ClientID, Secret: string(s.ClientSecret),
-	}), nil
 }
 
 // goBy goes by this way from now on. Rights that were given to the program under

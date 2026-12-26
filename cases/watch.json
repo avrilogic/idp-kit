@@ -1,0 +1,361 @@
+{
+  "about": "The watch: what follows from what idp says about sessions and accounts, and from its silence. A story begins with what is kept, or with nothing (null), and each step says what comes of it. The rule: specs/002-confirmed-sign-in/contracts/http.md in jean/idp",
+  "kept": {
+    "format": 1,
+    "issuer": "https://id.example.org",
+    "program": "service",
+    "stream": "st",
+    "epoch": 7,
+    "number": 10,
+    "fresh_at": 1000000,
+    "compared_at": 1000000,
+    "sessions": {
+      "s-ada": {"state": "live", "since": 999000, "number": 5, "sub": "ada"},
+      "s-bob": {"state": "announced", "since": 1000000, "number": 9, "sub": "bob", "txn": "n-bob", "acr": "2"},
+      "s-old": {"state": "ended", "since": 999000}
+    },
+    "accounts": {
+      "ada": {"state": "open", "number": 4, "claims": {"name": "Ada", "preferred_username": "ada", "email": "ada@example.org", "email_verified": true}},
+      "bob": {"state": "open", "number": 4, "claims": {"name": "Bob"}},
+      "eve": {"state": "closed", "number": 6}
+    }
+  },
+
+  "stories": [
+    {"says": "nothing new: fresh since the question, not since the answer", "steps": [
+      {"now": 1000030, "asked": {"at": 1000005, "stream": "st", "number": 10}, "heard": {"epoch": 7, "last": 10}}
+    ], "then": {"number": 10, "fresh_at": 1000005}},
+    {"says": "order counts, not the order in the answer", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 12, "events": [
+        {"id": "e12", "number": 12, "type": "session-revoked", "sid": "s-eve", "sub": "eve"},
+        {"id": "e11", "number": 11, "type": "session-established", "sid": "s-eve", "sub": "eve", "txn": "n-eve", "acr": "1"}
+      ]}, "ack": ["e11", "e12"]}
+    ], "then": {"number": 12, "fresh_at": 1000001, "sessions": {"s-ada": "live", "s-bob": "announced", "s-old": "ended", "s-eve": "ended"}}},
+    {"says": "an event a second time is acknowledged and does nothing", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 10, "events": [
+        {"id": "e10", "number": 10, "type": "account-disabled", "sub": "ada"},
+        {"id": "e4", "number": 4, "type": "account-enabled", "sub": "eve"}
+      ]}, "ack": ["e4", "e10"]}
+    ], "then": {"number": 10, "fresh_at": 1000001, "accounts": {"ada": "open", "bob": "open", "eve": "closed"}}},
+    {"says": "a gap: what comes before it counts, and nothing after it", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 13, "events": [
+        {"id": "e13", "number": 13, "type": "account-disabled", "sub": "ada"},
+        {"id": "e11", "number": 11, "type": "session-revoked", "sid": "s-bob", "sub": "bob"}
+      ]}, "ack": ["e11"], "compare": "the event after 7.11 is missing"}
+    ], "then": {"number": 11, "fresh_at": 1000000, "sessions": {"s-ada": "live", "s-bob": "ended", "s-old": "ended"}, "accounts": {"ada": "open", "bob": "open", "eve": "closed"}}},
+    {"says": "somebody else took the last one away", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 11}, "compare": "the event after 7.10 is missing"}
+    ], "then": {"number": 10, "fresh_at": 1000000}},
+    {"says": "not all had room: go on, and it is not fresh yet", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 500, "more": true, "events": [{"id": "e11", "number": 11, "type": "session-revoked", "sid": "s-ada", "sub": "ada"}]}, "ack": ["e11"]}
+    ], "then": {"number": 11, "fresh_at": 1000000}},
+    {"says": "a gap, though there are more", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 500, "more": true, "events": [{"id": "e12", "number": 12, "type": "session-revoked", "sid": "s-ada", "sub": "ada"}]}, "compare": "the event after 7.10 is missing"}
+    ], "then": {"number": 10}},
+    {"says": "one that cannot be read", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 12, "wrong": "event e11 cannot be read: why", "events": [{"id": "e12", "number": 12, "type": "session-revoked", "sid": "s-ada", "sub": "ada"}]}, "compare": "event e11 cannot be read: why"}
+    ], "then": {"number": 10, "fresh_at": 1000000}},
+    {"says": "one that cannot be read, and another process has compared already", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 10, "wrong": "event e10 cannot be read: why"}}
+    ], "then": {"number": 10, "fresh_at": 1000001}},
+    {"says": "a new epoch: nothing is taken before a comparison", "steps": [
+      {"now": 1000001, "heard": {"epoch": 8, "last": 11, "events": [{"id": "e11", "number": 11, "type": "session-revoked", "sid": "s-ada", "sub": "ada"}]}, "compare": "idp begins anew"}
+    ], "then": {"epoch": 7, "number": 10, "fresh_at": 1000000, "sessions": {"s-ada": "live", "s-bob": "announced", "s-old": "ended"}}},
+    {"says": "an older epoch: nothing is taken at all", "steps": [
+      {"now": 1000001, "heard": {"epoch": 6, "last": 11, "events": [{"id": "e11", "number": 11, "type": "account-enabled", "sub": "eve"}]}, "trouble": "idp is at 6.11, and we were at 7.10 already: it is an older copy"}
+    ], "then": {"epoch": 7, "number": 10, "fresh_at": 1000000, "accounts": {"ada": "open", "bob": "open", "eve": "closed"}}},
+    {"says": "numbers that begin again in the same epoch", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 1, "events": [{"id": "e1", "number": 1, "type": "session-revoked", "sid": "s-ada", "sub": "ada"}]}, "compare": "idp counts from the beginning"}
+    ], "then": {"number": 10, "fresh_at": 1000000, "sessions": {"s-ada": "live", "s-bob": "announced", "s-old": "ended"}}},
+    {"says": "another process has taken more while idp was asked", "steps": [
+      {"now": 1000001, "asked": {"at": 1000001, "stream": "st", "number": 8}, "heard": {"epoch": 7, "last": 9}}
+    ], "then": {"number": 10, "fresh_at": 1000001}},
+    {"says": "an answer about a stream that is not ours any more", "steps": [
+      {"now": 1000001, "asked": {"at": 1000001, "stream": "before", "number": 10}, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "session-revoked", "sid": "s-ada", "sub": "ada"}]}}
+    ], "then": {"number": 10, "fresh_at": 1000000}},
+    {"says": "a slow answer takes nothing back", "steps": [
+      {"now": 1000001, "asked": {"at": 999990, "stream": "st", "number": 10}, "heard": {"epoch": 7, "last": 10}}
+    ], "then": {"fresh_at": 1000000}},
+    {"says": "our clock was an hour ahead", "steps": [
+      {"now": 996400, "session": "s-ada", "is": "rests"},
+      {"now": 996400, "heard": {"epoch": 7, "last": 10}},
+      {"now": 996400, "session": "s-ada", "is": "goes", "sensitive": true}
+    ], "then": {"fresh_at": 996400}},
+
+    {"says": "announced, then the callback", "steps": [
+      {"now": 1000001, "session": "s-bob", "is": "over", "known": false},
+      {"now": 1000002, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "yes"},
+      {"now": 1000003, "session": "s-bob", "is": "goes", "sensitive": true}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "live", "s-old": "ended"}}},
+    {"says": "the callback, then announced", "steps": [
+      {"now": 1000001, "callback": {"txn": "n-cid", "sid": "s-cid", "sub": "cid", "acr": "phr", "claims": {"name": "Cid"}}, "verdict": "later", "why": "idp has not announced this sign-in"},
+      {"now": 1000002, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "session-established", "sid": "s-cid", "sub": "cid", "txn": "n-cid", "acr": "phr"}]}, "ack": ["e11"]},
+      {"now": 1000002, "account": "cid", "is": "rests", "known": false},
+      {"now": 1000002, "callback": {"txn": "n-cid", "sid": "s-cid", "sub": "cid", "acr": "phr", "claims": {"name": "Cid"}}, "verdict": "yes"},
+      {"now": 1000002, "account": "cid", "is": "goes", "sensitive": true, "claims": {"name": "Cid"}}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "announced", "s-old": "ended", "s-cid": "live"}, "accounts": {"ada": "open", "bob": "open", "eve": "closed", "cid": "open"}}},
+    {"says": "revoked before it is announced", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "session-revoked", "sid": "s-cid", "sub": "cid"}]}, "ack": ["e11"]},
+      {"now": 1000002, "heard": {"epoch": 7, "last": 12, "events": [{"id": "e12", "number": 12, "type": "session-established", "sid": "s-cid", "sub": "cid", "txn": "n-cid", "acr": "phr"}]}, "ack": ["e12"]},
+      {"now": 1000003, "callback": {"txn": "n-cid", "sid": "s-cid", "sub": "cid", "acr": "phr"}, "verdict": "no", "why": "this session was over before it began"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "announced", "s-old": "ended", "s-cid": "ended"}}},
+    {"says": "announced, and revoked before the callback", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "session-revoked", "sid": "s-bob", "sub": "bob"}]}, "ack": ["e11"]},
+      {"now": 1000002, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "no", "why": "this session was over before it began"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "ended", "s-old": "ended"}}},
+    {"says": "the callback, and revoked after it", "steps": [
+      {"now": 1000001, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "yes"},
+      {"now": 1000002, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "session-revoked", "sid": "s-bob", "sub": "bob"}]}, "ack": ["e11"]},
+      {"now": 1000003, "session": "s-bob", "is": "over"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "ended", "s-old": "ended"}}},
+    {"says": "another session was announced: both are over for good", "steps": [
+      {"now": 1000001, "callback": {"txn": "n-bob", "sid": "s-forged", "sub": "bob", "acr": "2"}, "verdict": "no", "why": "idp has announced another session for this sign-in"},
+      {"now": 1000002, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "session-established", "sid": "s-forged", "sub": "bob", "txn": "n-bob", "acr": "2"}]}, "ack": ["e11"]},
+      {"now": 1000003, "callback": {"txn": "n-bob", "sid": "s-forged", "sub": "bob", "acr": "2"}, "verdict": "no", "why": "this session was over before it began"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "ended", "s-old": "ended", "s-forged": "ended"}}},
+    {"says": "somebody else was announced", "steps": [
+      {"now": 1000001, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "ada", "acr": "2"}, "verdict": "no", "why": "idp has announced somebody else for this sign-in"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "ended", "s-old": "ended"}}},
+    {"says": "less was announced than the ID token says", "steps": [
+      {"now": 1000001, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "phr"}, "verdict": "no", "why": "idp has announced that they signed in with \"2\", not with \"phr\""}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "ended", "s-old": "ended"}}},
+    {"says": "the session was announced for another sign-in", "steps": [
+      {"now": 1000001, "callback": {"txn": "n-other", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "no", "why": "idp has announced this session for another sign-in"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "ended", "s-old": "ended"}}},
+    {"says": "the callback a second time changes nothing", "steps": [
+      {"now": 1000001, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "yes"},
+      {"now": 1000002, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "no", "why": "this session has begun already"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "live", "s-old": "ended"}}},
+    {"says": "an ID token without a session, a trip without a nonce", "steps": [
+      {"now": 1000001, "callback": {"txn": "n-bob", "sid": "", "sub": "bob", "acr": "2"}, "verdict": "no", "why": "the ID token does not name its session"},
+      {"now": 1000001, "callback": {"txn": "", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "no", "why": "the ID token does not name its session"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "announced", "s-old": "ended"}}},
+    {"says": "announced without a nonce: it opens nothing", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "session-established", "sid": "s-cid", "sub": "cid", "acr": "1"}]}, "ack": ["e11"]},
+      {"now": 1000002, "callback": {"txn": "n-cid", "sid": "s-cid", "sub": "cid", "acr": "1"}, "verdict": "no", "why": "idp has announced this session for another sign-in"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "announced", "s-old": "ended", "s-cid": "ended"}}},
+    {"says": "two minutes for the callback", "steps": [
+      {"now": 1000060, "heard": {"epoch": 7, "last": 10}},
+      {"now": 1000120, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "yes"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "live", "s-old": "ended"}}},
+    {"says": "and not a second more", "steps": [
+      {"now": 1000100, "heard": {"epoch": 7, "last": 10}},
+      {"now": 1000121, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "no", "why": "this session was over before it began"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "ended", "s-old": "ended"}}},
+    {"says": "one that has ended is known for a day", "steps": [
+      {"now": 1085400, "passes": true},
+      {"now": 1085400, "session": "s-old", "is": "over"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "ended", "s-old": "ended"}}},
+    {"says": "and forgotten after it", "steps": [
+      {"now": 1085401, "passes": true},
+      {"now": 1085401, "session": "s-old", "is": "over", "known": false}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "ended"}}},
+    {"says": "idp was not heard for more than a minute: nobody signs in, until it is", "steps": [
+      {"now": 1000061, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "away", "why": "idp was not heard for too long"},
+      {"now": 1000061, "callback": {"txn": "n-cid", "sid": "s-cid", "sub": "cid", "acr": "2"}, "verdict": "away", "why": "idp was not heard for too long"},
+      {"now": 1000062, "heard": {"epoch": 7, "last": 10}},
+      {"now": 1000062, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "yes"}
+    ], "then": {"sessions": {"s-ada": "live", "s-bob": "live", "s-old": "ended"}}},
+    {"says": "a closed account does not sign in; opened again it does", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "session-established", "sid": "s-eve", "sub": "eve", "txn": "n-eve", "acr": "1"}]}, "ack": ["e11"]},
+      {"now": 1000001, "callback": {"txn": "n-eve", "sid": "s-eve", "sub": "eve", "acr": "1"}, "verdict": "later", "why": "the account is closed"},
+      {"now": 1000002, "heard": {"epoch": 7, "last": 12, "events": [{"id": "e12", "number": 12, "type": "account-enabled", "sub": "eve"}]}, "ack": ["e12"]},
+      {"now": 1000002, "callback": {"txn": "n-eve", "sid": "s-eve", "sub": "eve", "acr": "1"}, "verdict": "yes"}
+    ], "then": {"accounts": {"ada": "open", "bob": "open", "eve": "open"}}},
+    {"says": "signed out here: idp hears it with the next comparison", "steps": [
+      {"now": 1000001, "holds": {"sessions": ["s-ada", "s-bob"], "accounts": ["ada", "bob", "eve"]}},
+      {"now": 1000001, "forget": "s-ada"},
+      {"now": 1000001, "session": "s-ada", "is": "over"},
+      {"now": 1000001, "holds": {"sessions": ["s-bob"], "accounts": ["ada", "bob", "eve"]}},
+      {"now": 1000002, "picture": {"stream": "st", "epoch": 7, "number": 10, "sessions": [{"sid": "s-ada", "sub": "ada", "acr": "1", "live": true}, {"sid": "s-bob", "sub": "bob", "acr": "2", "txn": "n-bob", "live": false}], "accounts": []}}
+    ], "then": {"sessions": {"s-ada": "ended", "s-bob": "announced", "s-old": "ended"}}},
+
+    {"says": "an account is closed: its sessions end, and nothing else of it goes on", "steps": [
+      {"now": 1000001, "account": "ada", "is": "goes", "sensitive": true},
+      {"now": 1000001, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "account-disabled", "sub": "ada"}]}, "ack": ["e11"]},
+      {"now": 1000001, "account": "ada", "is": "closed"},
+      {"now": 1000001, "session": "s-ada", "is": "over"},
+      {"now": 1000002, "heard": {"epoch": 7, "last": 12, "events": [{"id": "e12", "number": 12, "type": "account-enabled", "sub": "ada"}]}, "ack": ["e12"]},
+      {"now": 1000002, "account": "ada", "is": "goes", "sensitive": true, "claims": {"name": "Ada", "preferred_username": "ada", "email": "ada@example.org", "email_verified": true}},
+      {"now": 1000002, "session": "s-ada", "is": "over"}
+    ], "then": {"accounts": {"ada": "open", "bob": "open", "eve": "closed"}, "sessions": {"s-ada": "ended", "s-bob": "announced", "s-old": "ended"}}},
+    {"says": "an account is gone: its name is forgotten", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "account-purged", "sub": "ada"}]}, "ack": ["e11"]},
+      {"now": 1000001, "account": "ada", "is": "closed", "claims": null},
+      {"now": 1000001, "session": "s-ada", "is": "over"}
+    ], "then": {"accounts": {"ada": "gone", "bob": "open", "eve": "closed"}}},
+    {"says": "a new name: what is missing is empty now", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 13, "events": [
+        {"id": "e11", "number": 11, "type": "token-claims-change", "sub": "ada", "claims": {"name": "Ada Lovelace", "email": "ada@example.org", "email_verified": true}},
+        {"id": "e12", "number": 12, "type": "token-claims-change", "sub": "eve", "claims": {"name": "Eve"}},
+        {"id": "e13", "number": 13, "type": "token-claims-change", "sub": "dan", "claims": {"name": "Dan"}}
+      ]}, "ack": ["e11", "e12", "e13"]},
+      {"now": 1000001, "account": "ada", "is": "goes", "sensitive": true, "claims": {"name": "Ada Lovelace", "email": "ada@example.org", "email_verified": true}},
+      {"now": 1000001, "account": "eve", "is": "closed", "claims": {"name": "Eve"}},
+      {"now": 1000001, "account": "dan", "is": "goes", "sensitive": true, "claims": {"name": "Dan"}},
+      {"now": 1000001, "session": "s-ada", "is": "goes", "sensitive": true}
+    ], "then": {"accounts": {"ada": "open", "bob": "open", "eve": "closed", "dan": "open"}}},
+    {"says": "an event of a kind that this kit does not know", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": ""}]}, "ack": ["e11"]}
+    ], "then": {"number": 11, "fresh_at": 1000001, "sessions": {"s-ada": "live", "s-bob": "announced", "s-old": "ended"}, "accounts": {"ada": "open", "bob": "open", "eve": "closed"}}},
+
+    {"says": "nothing is kept: all rests until idp has said how it is", "kept": null, "steps": [
+      {"now": 1000001, "session": "s-ada", "is": "rests", "known": false},
+      {"now": 1000001, "account": "ada", "is": "rests", "known": false},
+      {"now": 1000001, "due": true},
+      {"now": 1000001, "holds": {"sessions": [], "accounts": []}},
+      {"now": 1000001, "picture": {"stream": "st", "epoch": 7, "number": 0,
+        "sessions": [{"sid": "s-ada", "sub": "ada", "acr": "1", "live": true}, {"sid": "s-bob", "sub": "bob", "acr": "2", "txn": "n-bob", "live": false}],
+        "accounts": [{"sub": "ada", "state": "open", "claims": {"name": "Ada"}}, {"sub": "eve", "state": "closed", "claims": {"name": "Eve"}}]}},
+      {"now": 1000001, "due": false},
+      {"now": 1000001, "session": "s-ada", "is": "over", "known": false},
+      {"now": 1000001, "account": "ada", "is": "goes", "sensitive": true, "claims": {"name": "Ada"}},
+      {"now": 1000002, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "yes"}
+    ], "then": {"epoch": 7, "number": 0, "fresh_at": 1000001, "sessions": {"s-bob": "live"}, "accounts": {"ada": "open", "eve": "closed", "bob": "open"}}},
+    {"says": "a comparison: what is not in the picture is over", "steps": [
+      {"now": 1000009, "asked": {"at": 1000005, "stream": "st", "number": 10}, "picture": {"stream": "st", "epoch": 7, "number": 15, "sessions": [], "accounts": []}},
+      {"now": 1000009, "session": "s-ada", "is": "over"}
+    ], "then": {"number": 15, "fresh_at": 1000005, "compared_at": 1000005, "sessions": {"s-ada": "ended", "s-bob": "ended", "s-old": "ended"}, "accounts": {"ada": "open", "bob": "open", "eve": "closed"}}},
+    {"says": "a comparison during a sign-in: it goes on", "steps": [
+      {"now": 1000009, "picture": {"stream": "st", "epoch": 7, "number": 15,
+        "sessions": [{"sid": "s-ada", "sub": "ada", "acr": "1", "live": true}, {"sid": "s-bob", "sub": "bob", "acr": "2", "txn": "n-bob", "live": false}, {"sid": "s-cid", "sub": "cid", "acr": "1", "txn": "n-cid", "live": false}, {"sid": "s-lost", "sub": "ada", "acr": "1", "live": true}],
+        "accounts": []}},
+      {"now": 1000010, "callback": {"txn": "n-cid", "sid": "s-cid", "sub": "cid", "acr": "1"}, "verdict": "yes"},
+      {"now": 1000010, "callback": {"txn": "n-bob", "sid": "s-bob", "sub": "bob", "acr": "2"}, "verdict": "yes"}
+    ], "then": {"number": 15, "sessions": {"s-ada": "live", "s-bob": "live", "s-old": "ended", "s-cid": "live"}}},
+    {"says": "what is newer than the picture is not judged by it", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 12, "events": [
+        {"id": "e11", "number": 11, "type": "session-established", "sid": "s-cid", "sub": "cid", "txn": "n-cid", "acr": "1"},
+        {"id": "e12", "number": 12, "type": "account-enabled", "sub": "eve"}
+      ]}, "ack": ["e11", "e12"]},
+      {"now": 1000002, "asked": {"at": 1000000, "stream": "st", "number": 10}, "picture": {"stream": "st", "epoch": 7, "number": 10, "sessions": [{"sid": "s-ada", "sub": "ada", "acr": "1", "live": true}], "accounts": [{"sub": "eve", "state": "closed"}, {"sub": "bob", "state": "closed"}]}}
+    ], "then": {"number": 12, "fresh_at": 1000001, "compared_at": 1000000, "sessions": {"s-ada": "live", "s-bob": "ended", "s-old": "ended", "s-cid": "announced"}, "accounts": {"ada": "open", "bob": "closed", "eve": "open"}}},
+    {"says": "a new epoch: everything is judged, whatever its number was", "steps": [
+      {"now": 1000001, "picture": {"stream": "new", "epoch": 8, "number": 2, "sessions": [{"sid": "s-bob", "sub": "bob", "acr": "2", "txn": "n-bob", "live": false}], "accounts": [{"sub": "eve", "state": "open", "claims": {"name": "Eve"}}, {"sub": "ada", "state": "unknown"}]}},
+      {"now": 1000002, "account": "ada", "is": "closed"},
+      {"now": 1000003, "picture": {"stream": "new", "epoch": 8, "number": 3, "sessions": [], "accounts": []}}
+    ], "then": {"epoch": 8, "number": 3, "sessions": {"s-ada": "ended", "s-bob": "ended", "s-old": "ended"}, "accounts": {"ada": "unknown", "bob": "open", "eve": "open"}}},
+    {"says": "a new stream in the same epoch", "steps": [
+      {"now": 1000001, "picture": {"stream": "new", "epoch": 7, "number": 0, "sessions": [{"sid": "s-ada", "sub": "ada", "acr": "1", "live": true}], "accounts": []}},
+      {"now": 1000002, "heard": {"epoch": 7, "last": 1, "events": [{"id": "e1", "number": 1, "type": "session-revoked", "sid": "s-ada", "sub": "ada"}]}, "ack": ["e1"]}
+    ], "then": {"epoch": 7, "number": 1, "sessions": {"s-ada": "ended", "s-bob": "ended", "s-old": "ended"}}},
+    {"says": "a picture of an older epoch, and an older picture of ours", "steps": [
+      {"now": 1000001, "picture": {"stream": "st", "epoch": 6, "number": 99, "sessions": [], "accounts": [{"sub": "eve", "state": "open"}]}, "trouble": "idp is at 6.99, and we were at 7.10 already: it is an older copy"},
+      {"now": 1000001, "picture": {"stream": "st", "epoch": 7, "number": 9, "sessions": [], "accounts": [{"sub": "eve", "state": "open"}]}, "trouble": "idp is at 7.9, and we were at 7.10 already: it is an older copy"}
+    ], "then": {"epoch": 7, "number": 10, "fresh_at": 1000000, "compared_at": 1000000, "sessions": {"s-ada": "live", "s-bob": "announced", "s-old": "ended"}, "accounts": {"ada": "open", "bob": "open", "eve": "closed"}}},
+    {"says": "a picture of a stream that is not ours any more", "steps": [
+      {"now": 1000001, "asked": {"at": 1000001, "stream": "before", "number": 3}, "picture": {"stream": "before", "epoch": 7, "number": 9, "sessions": [], "accounts": []}, "compare": "another process of this program has compared, too"}
+    ], "then": {"number": 10, "sessions": {"s-ada": "live", "s-bob": "announced", "s-old": "ended"}}},
+    {"says": "accounts in a comparison: as an event would have said it", "steps": [
+      {"now": 1000001, "picture": {"stream": "st", "epoch": 7, "number": 11, "sessions": [{"sid": "s-ada", "sub": "ada", "acr": "1", "live": true}],
+        "accounts": [{"sub": "ada", "state": "closed", "claims": {"name": "Ada L"}}, {"sub": "bob", "state": "gone", "claims": {"name": "Bob"}}, {"sub": "eve", "state": "open"}, {"sub": "dan", "state": "a word from later"}]}},
+      {"now": 1000001, "session": "s-ada", "is": "over"},
+      {"now": 1000001, "account": "ada", "is": "closed", "claims": {"name": "Ada L"}},
+      {"now": 1000001, "account": "bob", "is": "closed", "claims": null},
+      {"now": 1000001, "account": "eve", "is": "goes", "sensitive": true}
+    ], "then": {"accounts": {"ada": "closed", "bob": "gone", "eve": "open", "dan": "closed"}}},
+    {"says": "an account that the program knew before: idp is asked for it", "steps": [
+      {"now": 1000001, "due": false},
+      {"now": 1000001, "account": "dan", "is": "rests", "known": false},
+      {"now": 1000001, "ask": "dan"},
+      {"now": 1000001, "ask": "eve"},
+      {"now": 1000001, "account": "dan", "is": "rests"},
+      {"now": 1000001, "due": true},
+      {"now": 1000001, "holds": {"sessions": ["s-ada", "s-bob"], "accounts": ["ada", "bob", "dan", "eve"]}},
+      {"now": 1000001, "picture": {"stream": "st", "epoch": 7, "number": 10, "sessions": [], "accounts": [{"sub": "dan", "state": "unknown"}]}},
+      {"now": 1000001, "due": false},
+      {"now": 1000001, "account": "dan", "is": "closed"}
+    ], "then": {"accounts": {"ada": "open", "bob": "open", "dan": "unknown", "eve": "closed"}}},
+    {"says": "compared after an hour of silence, and once a day", "steps": [
+      {"now": 1003600, "due": false},
+      {"now": 1003601, "due": true},
+      {"now": 1086400, "heard": {"epoch": 7, "last": 10}},
+      {"now": 1086400, "due": false},
+      {"now": 1086401, "due": true}
+    ], "then": {"number": 10}},
+
+    {"says": "another process has written more", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 10}},
+      {"now": 1000001, "found": {"number": 11, "sessions": {}}}
+    ], "then": {"number": 11, "fresh_at": 1000001, "sessions": {}}},
+    {"says": "another process has compared after a new epoch", "steps": [
+      {"now": 1000009, "heard": {"epoch": 7, "last": 10}},
+      {"now": 1000009, "found": {"epoch": 8, "stream": "new", "number": 1, "fresh_at": 1000003}}
+    ], "then": {"epoch": 8, "number": 1, "fresh_at": 1000003}},
+    {"says": "an older copy of the program's own database is back", "steps": [
+      {"now": 1000001, "found": {"number": 9, "sessions": {}}},
+      {"now": 1000001, "found": {"epoch": 6, "stream": "old", "number": 99, "sessions": {}}},
+      {"now": 1000001, "found": {"program": "other", "number": 99, "sessions": {}}}
+    ], "then": {"epoch": 7, "number": 10, "sessions": {"s-ada": "live", "s-bob": "announced", "s-old": "ended"}}}
+  ],
+
+  "ages_about": "So many seconds after idp was heard last: may somebody sign in, does a session or a key go on, and what is sensitive? Below 0: the clock was set back",
+  "ages": [
+    {"age": 0, "signs_in": true, "is": "goes", "sensitive": true},
+    {"age": 60, "signs_in": true, "is": "goes", "sensitive": true},
+    {"age": 61, "signs_in": false, "is": "goes", "sensitive": true},
+    {"age": 900, "signs_in": false, "is": "goes", "sensitive": true},
+    {"age": 901, "signs_in": false, "is": "goes", "sensitive": false},
+    {"age": 86400, "signs_in": false, "is": "goes", "sensitive": false},
+    {"age": 86401, "signs_in": false, "is": "rests", "sensitive": false},
+    {"age": -60, "signs_in": true, "is": "goes", "sensitive": true},
+    {"age": -61, "signs_in": false, "is": "rests", "sensitive": false}
+  ],
+
+  "texts_about": "What stands in the store, as it is under kept with these fields changed",
+  "texts": [
+    {"says": "as it is", "change": {}, "good": true},
+    {"says": "another format", "change": {"format": 2}, "good": false},
+    {"says": "no format", "change": {"format": null}, "good": false},
+    {"says": "no sessions at all", "change": {"sessions": null, "accounts": null}, "good": true},
+    {"says": "a session in a state that is not known", "change": {"sessions": {"s": {"state": "sleeps", "since": 1}}}, "good": false},
+    {"says": "an account in a state that is not known", "change": {"accounts": {"ada": {"state": "sleeps"}}}, "good": false},
+    {"says": "something of another kind", "change": {"number": "ten"}, "good": false}
+  ],
+
+  "sign_ins_about": "Somebody signs in at the provider for tests, which misbehaves like this",
+  "sign_ins": [
+    {"says": "as it should be", "switches": {}, "want": "ok"},
+    {"says": "announced a little late", "switches": {"events": {"late": 400}}, "want": "ok"},
+    {"says": "never announced", "switches": {"events": {"missing": true}}, "want": "unconfirmed", "reason": "idp has not announced this sign-in"},
+    {"says": "another session", "switches": {"events": {"announce": {"sid": "another"}}}, "want": "unconfirmed", "reason": "idp has announced another session for this sign-in"},
+    {"says": "somebody else", "switches": {"events": {"announce": {"sub": "sub-2"}}}, "want": "unconfirmed", "reason": "idp has announced somebody else for this sign-in"},
+    {"says": "signed in with less", "switches": {"events": {"announce": {"acr": "0"}}}, "want": "unconfirmed", "reason": "idp has announced that they signed in with \"0\", not with \"1\""},
+    {"says": "another sign-in", "switches": {"events": {"announce": {"txn": "another"}}}, "want": "unconfirmed", "reason": "idp has announced this session for another sign-in"},
+    {"says": "revoked before it was announced", "switches": {"events": {"revoked": "before"}}, "want": "unconfirmed", "reason": "this session was over before it began"},
+    {"says": "revoked before the callback", "switches": {"events": {"revoked": "after"}}, "want": "unconfirmed", "reason": "this session was over before it began"},
+    {"says": "a provider that names no session", "switches": {"claims": {"sid": null}}, "want": "unconfirmed", "reason": "the ID token does not name its session"}
+  ],
+
+  "events_about": "Somebody is signed in, the provider for tests begins to misbehave like this, and then the session ends there. Err is what the provider hears about the event",
+  "events": [
+    {"says": "as it should be", "switches": {}},
+    {"says": "signed with a key that is not published", "switches": {"events": {"sign": "unpublished"}}, "err": "invalid_key", "why": "signed with none of idp's keys for events"},
+    {"says": "signed by a stranger under the name of the right key", "switches": {"events": {"sign": "stranger"}}, "err": "invalid_key", "why": "signed with none of idp's keys for events"},
+    {"says": "signed with the key for ID tokens", "switches": {"events": {"sign": "other"}}, "err": "invalid_key", "why": "signed with none of idp's keys for events"},
+    {"says": "signed with the program's own secret", "switches": {"events": {"sign": "secret"}}, "err": "invalid_request", "why": "it is no signed token"},
+    {"says": "not signed", "switches": {"events": {"sign": "none"}}, "err": "invalid_request", "why": "it is no signed token"},
+    {"says": "an ID token is no event", "switches": {"events": {"typ": "JWT"}}, "err": "invalid_request", "why": "it does not say that it is an event"},
+    {"says": "it does not say what it is", "switches": {"events": {"typ": ""}}, "err": "invalid_request", "why": "it does not say that it is an event"},
+    {"says": "another issuer", "switches": {"events": {"claims": {"iss": "https://evil.example"}}}, "err": "invalid_issuer", "why": "made by somebody else"},
+    {"says": "another program", "switches": {"events": {"claims": {"aud": "somebody-else"}}}, "err": "invalid_audience", "why": "made for another program"},
+    {"says": "for several programs, us among them", "switches": {"events": {"claims": {"aud": ["{client}", "x"]}}}},
+    {"says": "another name inside", "switches": {"events": {"claims": {"jti": "x"}}}, "err": "invalid_request", "why": "it has another name inside"},
+    {"says": "no number", "switches": {"events": {"claims": {"idp_number": null}}}, "err": "invalid_request", "why": "it has no number"},
+    {"says": "a number that is none", "switches": {"events": {"claims": {"idp_number": "two"}}}, "err": "invalid_request", "why": "something in it is of another kind"},
+    {"says": "it tells of nothing", "switches": {"events": {"claims": {"events": {}}}}, "err": "invalid_request", "why": "it does not tell of one thing"},
+    {"says": "of nobody", "switches": {"events": {"claims": {"sub_id": null}}}, "err": "invalid_request", "why": "it does not say of whom"}
+  ],
+
+  "answers_about": "What is said about idp's answers. Again: it goes on by itself once idp behaves",
+  "answers": [
+    {"says": "an idp without events", "switches": {"events": {"about_says": {"status": 404, "body": {"error": "not found"}}}}, "log": "no news about sessions: {at}/.well-known/ssf-configuration says 404"},
+    {"says": "another idp", "switches": {"events": {"about": {"issuer": "https://evil.example"}}}, "log": "no news about sessions: {at}/.well-known/ssf-configuration names the issuer \"https://evil.example\""},
+    {"says": "events from somewhere else", "switches": {"events": {"about": {"poll_endpoint": "http://evil.example/events/poll"}}}, "log": "no news about sessions: {at}/.well-known/ssf-configuration does not name its own addresses for programs"},
+    {"says": "keys from somewhere else", "switches": {"events": {"about": {"jwks_uri": "http://evil.example/keys"}}}, "log": "no news about sessions: {at}/.well-known/ssf-configuration does not name its own addresses for programs"},
+    {"says": "idp has a mistake", "switches": {"events": {"says": {"status": 500, "body": {"error": "internal"}}}}, "log": "no news about sessions: idp says 500, internal"},
+    {"says": "a token that is never good", "switches": {"events": {"says": {"status": 401, "body": {"error": "invalid_token"}}}}, "log": "no news about sessions: idp says 401, invalid_token"},
+    {"says": "words", "switches": {"events": {"says": {"status": 200, "body": "words"}}}, "log": "no news about sessions: idp answers something that this kit cannot read"},
+    {"says": "nothing works", "switches": {"down": true}, "log": "no news about sessions: {at}/.well-known/ssf-configuration says 502"}
+  ]
+}

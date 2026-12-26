@@ -24,8 +24,6 @@ import (
 const (
 	// maxAnswer: bytes of one.
 	maxAnswer = 1 << 20
-	// kept: how long addresses and keys are.
-	kept = time.Hour
 	// A provider that did not answer is not asked again before: else everybody
 	// who tries waits out the time behind the one before.
 	failedFor = 10 * time.Second
@@ -33,8 +31,6 @@ const (
 	// already. Less than what the guard calls lately: there has to be time left
 	// to do what it was for.
 	anew = "300"
-	// A key we do not know fetches the keys anew, but not more often than this.
-	keysApart = 30 * time.Second
 )
 
 // Provider is one provider, for as long as the service runs. It remembers where
@@ -52,9 +48,7 @@ type Provider struct {
 	failed   error
 	failedAt time.Time
 
-	keysMu sync.Mutex
-	keys   []jose.JSONWebKey
-	keysAt time.Time
+	keys web.Keys
 }
 
 // Format prints the provider without the secret.
@@ -109,7 +103,7 @@ func New(s Settings) (*Provider, error) {
 		}
 	}
 	issuer := strings.TrimRight(s.Issuer, "/")
-	way := &web.Way{HTTP: web.Client(nil), At: issuer, ID: s.ClientID, Secret: string(s.ClientSecret)}
+	way := &web.Way{HTTP: web.Client(nil), At: issuer, ID: s.ClientID, Secret: string(s.ClientSecret), Issuer: issuer}
 	return over(way, issuer, s.Redirect), nil
 }
 
@@ -304,7 +298,7 @@ func (p *Provider) redeem(ctx context.Context, a *about, code string, trip Trip)
 func (p *Provider) describe(ctx context.Context) (*about, error) {
 	p.aboutMu.Lock()
 	defer p.aboutMu.Unlock()
-	if p.about != nil && p.now().Sub(p.aboutAt) < kept {
+	if p.about != nil && p.now().Sub(p.aboutAt) < web.Kept {
 		return p.about, nil
 	}
 	if p.failed != nil && p.now().Sub(p.failedAt) < failedFor {
@@ -345,32 +339,13 @@ func (p *Provider) discover(ctx context.Context) (*about, error) {
 
 // keysFor are the keys that may have signed a token.
 func (p *Provider) keysFor(ctx context.Context, a *about, t *token) ([]jose.JSONWebKey, error) {
-	p.keysMu.Lock()
-	defer p.keysMu.Unlock()
-	fit := t.fitting(p.keys)
-	// An old list may hold a key that the provider has withdrawn.
-	enough := kept
-	if len(fit) == 0 {
-		enough = keysApart
-	}
-	if !p.keysAt.IsZero() && p.now().Sub(p.keysAt) < enough {
-		return fit, nil
-	}
-	var set struct {
-		Keys []json.RawMessage `json:"keys"`
-	}
-	if err := p.get(context.WithoutCancel(ctx), a.Keys, &set); err != nil {
-		return nil, err
-	}
-	p.keys, p.keysAt = nil, p.now()
-	for _, raw := range set.Keys {
-		// One that this library cannot read is skipped: there may be others.
-		var k jose.JSONWebKey
-		if json.Unmarshal(raw, &k) == nil {
-			p.keys = append(p.keys, k)
+	return p.keys.For(t.header(), p.now(), func() ([]json.RawMessage, error) {
+		var set struct {
+			Keys []json.RawMessage `json:"keys"`
 		}
-	}
-	return t.fitting(p.keys), nil
+		err := p.get(context.WithoutCancel(ctx), a.Keys, &set)
+		return set.Keys, err
+	})
 }
 
 func (p *Provider) get(ctx context.Context, address string, into any) error {

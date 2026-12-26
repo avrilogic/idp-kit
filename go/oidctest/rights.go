@@ -34,7 +34,7 @@ type given struct {
 	people   map[string][]string
 	version  int64
 	said     map[string]url.Values
-	// bell is closed when something about rights is different.
+	// bell is closed when something is different.
 	bell chan struct{}
 }
 
@@ -81,7 +81,7 @@ func (p *Provider) Said(path string) url.Values {
 type reply struct {
 	status int
 	body   any
-	at     string
+	header map[string]string
 }
 
 // wrong is what goes wrong before anybody looks at the question. Known: the
@@ -107,8 +107,8 @@ func (p *Provider) answer(w http.ResponseWriter, r *http.Request, a reply) {
 		return
 	}
 	time.Sleep(slow)
-	if a.at != "" {
-		w.Header().Set("Idp-Bundle", a.at)
+	for name, value := range a.header {
+		w.Header().Set(name, value)
 	}
 	say(w, a.status, a.body)
 }
@@ -175,7 +175,7 @@ func (p *Provider) bundle(w http.ResponseWriter, r *http.Request) {
 			return &reply{status: http.StatusOK, body: bundle}, nil
 		}
 		if over {
-			return &reply{status: http.StatusNoContent, at: at}, nil
+			return &reply{status: http.StatusNoContent, header: map[string]string{"Idp-Bundle": at}}, nil
 		}
 		return nil, p.given.bell
 	}

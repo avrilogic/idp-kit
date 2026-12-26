@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::header::{self, HeaderMap};
 use reqwest::{Certificate, Client, ClientBuilder, RequestBuilder, StatusCode};
 use serde_json::Value;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use url::{Url, form_urlencoded};
 
 use crate::key::OwnKey;
@@ -86,8 +86,8 @@ pub(crate) fn authority(pem: &str) -> Result<Vec<Certificate>, Wrong> {
 pub(crate) enum Login {
     /// A password that somebody carried there.
     Secret(Secret),
-    /// A key of its own. What it signs counts for this issuer alone.
-    Key { issuer: String, key: Arc<OwnKey> },
+    /// A key of its own. What it signs counts for the issuer alone.
+    Key(Arc<OwnKey>),
 }
 
 /// The way of one program to its provider: a connection, an address, a name
@@ -98,6 +98,8 @@ pub(crate) struct Way {
     pub at: String,
     pub id: String,
     pub login: Login,
+    /// What the provider calls itself. The guard does not ask for it.
+    pub issuer: String,
     /// Rings when the provider does not know the program.
     pub lost: Option<Arc<Notify>>,
 }
@@ -106,7 +108,15 @@ impl Way {
     /// Whether it leads to idp's internal address, where a program that signs
     /// asks for everything.
     pub fn signs(&self) -> bool {
-        matches!(self.login, Login::Key { .. })
+        matches!(self.login, Login::Key(_))
+    }
+
+    /// Whether a program may ask for itself at this address, which the provider
+    /// named: with a key only on the way that it trusts.
+    pub fn own(&self, address: &str) -> bool {
+        let rest = address.strip_prefix(&self.at);
+        Url::parse(address).is_ok_and(|u| safe(&u))
+            && (!self.signs() || rest.is_some_and(|rest| rest.starts_with('/')))
     }
 
     /// A form with the proof of who sends it. `basic`: a secret goes into the
@@ -132,8 +142,8 @@ impl Way {
                 form.append_pair("client_id", &self.id)
                     .append_pair("client_secret", &secret.0);
             }
-            Login::Key { issuer, key } => {
-                let signed = key.assertion(&self.id, issuer)?;
+            Login::Key(key) => {
+                let signed = key.assertion(&self.id, &self.issuer)?;
                 form.append_pair("client_id", &self.id)
                     .append_pair("client_assertion_type", JWT_BEARER)
                     .append_pair("client_assertion", &signed);
@@ -154,6 +164,36 @@ impl Way {
         }
         Ok(answer)
     }
+}
+
+/// The way that a program goes at the moment. None: it is not connected, at
+/// least not now.
+pub(crate) type Ways = watch::Receiver<Option<Arc<Way>>>;
+
+/// The one way that settings describe, to idp's internal address.
+pub(crate) fn fixed(
+    address: &str,
+    id: String,
+    secret: Secret,
+    ca: Option<&str>,
+    issuer: String,
+) -> Result<Ways, Wrong> {
+    fits("address", address)?;
+    named(&id, &secret)?;
+    let ca = ca.map(authority).transpose()?;
+    let http = client(|client| match ca {
+        None => client,
+        Some(all) => client.tls_certs_only(all),
+    })?;
+    let way = Way {
+        http,
+        at: address.trim_end_matches('/').to_owned(),
+        id,
+        login: Login::Secret(secret),
+        issuer,
+        lost: None,
+    };
+    Ok(watch::channel(Some(Arc::new(way))).1)
 }
 
 pub(crate) struct Answer {

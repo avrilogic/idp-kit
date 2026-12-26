@@ -39,6 +39,7 @@ pub mod rights;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod token;
+pub mod watch;
 mod web;
 
 use std::fmt;
@@ -132,8 +133,18 @@ pub struct Person {
     pub email: Option<String>,
     /// For showing.
     pub name: Option<String>,
+    /// What they sign in with there, if the provider says it. It can change
+    /// hands.
+    pub username: Option<String>,
     /// Keep it with the session: the guard asks for it.
     pub signed_in: SignedIn,
+    /// The name (`sid`) of the session at the provider that this sign-in belongs
+    /// to: keep it with the session, the watch asks for it. Empty: the provider
+    /// does not say.
+    pub session: String,
+    /// How they signed in there (`amr`), such as `pwd` and `otp`. Empty: the
+    /// provider does not say.
+    pub with: Vec<String>,
 }
 
 /// When and with what somebody signed in at the provider.
@@ -188,6 +199,9 @@ pub enum Kind {
     /// They are who they had to be, but did not sign in as was asked for: they
     /// may have to add a passkey or an app there first.
     NotEnough,
+    /// The provider has not confirmed this sign-in; try again. Only
+    /// [`Watch::confirm`](watch::Watch::confirm) says it.
+    Unconfirmed,
 }
 
 impl fmt::Display for Refusal {

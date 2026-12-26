@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,13 +105,20 @@ func TestPeople(t *testing.T) {
 	for _, c := range cases[struct {
 		Name     string
 		Switches oidctest.Switches
-		Person   struct{ Subject, Email, Name string }
+		Person   struct {
+			Subject, Email, Name string
+			Username, Session    *string
+			With                 []string
+		}
 	}](t, "people") {
 		_, who, err := run(t, idpkit.SignIn, c.Switches)
 		if err != nil || !strings.HasPrefix(who.Issuer, "http://127.0.0.1:") {
 			t.Errorf("%s: %+v, %v", c.Name, who, err)
 		}
 		if who.Subject != c.Person.Subject || who.Email != c.Person.Email || who.Name != c.Person.Name {
+			t.Errorf("%s: %+v, want %+v", c.Name, who, c.Person)
+		}
+		if s := c.Person.Session; s != nil && (who.Session != *s || who.Username != *c.Person.Username || !slices.Equal(who.With, c.Person.With)) {
 			t.Errorf("%s: %+v, want %+v", c.Name, who, c.Person)
 		}
 	}

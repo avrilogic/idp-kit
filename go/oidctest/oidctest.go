@@ -8,8 +8,9 @@
 //	address, trip, err := provider.Begin(ctx, idpkit.SignIn)
 //	person, err := provider.Finish(ctx, trip, there.Visit(address))
 //
-// It gives rights as well: [Provider.Guard], [Provider.Give]. And a program can
-// connect itself with it: [Provider.Line].
+// It gives rights as well: [Provider.Guard], [Provider.Give]. A program can
+// connect itself with it: [Provider.Line]. And it tells of sessions and accounts:
+// [Provider.Watch], [Provider.EndSession], [Provider.CloseAccount].
 package oidctest
 
 import (
@@ -57,6 +58,8 @@ type Switches struct {
 	Discovery map[string]any `json:"discovery"`
 	// Sign says who signs the ID token.
 	Sign Sign `json:"sign"`
+	// Typ is what the ID token says that it is. Empty: it does not.
+	Typ string `json:"typ"`
 	// Padding makes the description longer by so many bytes.
 	Padding int `json:"padding"`
 	// Down answers nothing but errors.
@@ -70,7 +73,10 @@ type Switches struct {
 	RightsSays *Says `json:"rights_says"`
 	// ManifestSays is what is said about the manifest, instead of taking it.
 	ManifestSays *Says `json:"manifest_says"`
-	// Slow says everything about manifest and rights so many milliseconds late.
+	// Events is what goes wrong with sessions and accounts.
+	Events Events `json:"events"`
+	// Slow says everything about manifest, rights, sessions and accounts so many
+	// milliseconds late.
 	Slow int `json:"slow"`
 	// Silent never says anything about them.
 	Silent bool `json:"silent"`
@@ -83,16 +89,18 @@ type Switches struct {
 	MayAsk bool `json:"may_ask"`
 }
 
-// Sign says who signs the ID token.
+// Sign says who signs an ID token or an event.
 type Sign string
 
 const (
-	// Right is the provider, with its published key.
+	// Right is the provider, with its key for that.
 	Right Sign = ""
 	// None: nobody, alg is none.
 	None Sign = "none"
 	// Secret is whoever knows the service's own secret.
 	Secret Sign = "secret"
+	// Other is the provider, with its key for the other of the two.
+	Other Sign = "other"
 	// Unpublished is a key that is not published.
 	Unpublished Sign = "unpublished"
 	// Stranger signs under the name of the published key.
@@ -113,6 +121,7 @@ type Provider struct {
 	asked    map[string]int
 	given    given
 	program  program
+	watched  watched
 	pushed   map[string]url.Values
 	// issuer and at are what it calls itself, if something stands in front of it.
 	issuer, at string
@@ -120,7 +129,7 @@ type Provider struct {
 
 // New starts it on a free port; Close stops it.
 func New() *Provider {
-	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}, given: newGiven(), program: newProgram(), pushed: map[string]url.Values{}}
+	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}, given: newGiven(), program: newProgram(), watched: newWatched(), pushed: map[string]url.Values{}}
 	mux := http.NewServeMux()
 	for path, h := range map[string]http.HandlerFunc{
 		"GET " + discovery: p.describe, "GET /keys": p.keys, "GET /authorize": p.authorize, "POST /token": p.token,
@@ -135,6 +144,7 @@ func New() *Provider {
 	}
 	mux.HandleFunc("POST "+manifestPath, p.manifest)
 	mux.HandleFunc("POST "+bundlePath, p.bundle)
+	p.watch(mux)
 	p.Server = httptest.NewServer(mux)
 	p.Behind(p.URL, p.URL)
 	return p
@@ -187,9 +197,9 @@ func (p *Provider) ChangeKey() {
 	p.key = newKey()
 }
 
-// Asked is how often "/token", "/keys", "/par", the description,
-// "/permissions/manifest", "/permissions/bundle" or "/oauth/register" was asked
-// for.
+// Asked is how often a path was asked for: "/token", "/keys", "/par", the
+// description, "/permissions/manifest", "/permissions/bundle", "/oauth/register",
+// "/oauth/token", "/events/poll", "/events/compare".
 func (p *Provider) Asked(path string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -269,7 +279,11 @@ func (p *Provider) describe(w http.ResponseWriter, _ *http.Request) {
 	say(w, http.StatusOK, about)
 }
 
-func (p *Provider) keyName() string { return fmt.Sprintf("k%d", p.counter) }
+func (p *Provider) idKey() jose.JSONWebKey {
+	return jose.JSONWebKey{Key: p.key, KeyID: fmt.Sprintf("k%d", p.counter), Algorithm: "ES256", Use: "sig"}
+}
+
+func public(k jose.JSONWebKey) jose.JSONWebKey { return k.Public() }
 
 func (p *Provider) keys(w http.ResponseWriter, _ *http.Request) {
 	if p.switches.Down {
@@ -278,7 +292,7 @@ func (p *Provider) keys(w http.ResponseWriter, _ *http.Request) {
 	}
 	// One that nobody can read must not disturb the other.
 	strange := map[string]string{"kty": "new", "kid": "strange"}
-	say(w, http.StatusOK, map[string]any{"keys": []any{strange, jose.JSONWebKey{Key: p.key.Public(), KeyID: p.keyName(), Algorithm: "ES256", Use: "sig"}}})
+	say(w, http.StatusOK, map[string]any{"keys": []any{strange, public(p.idKey())}})
 }
 
 func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
@@ -293,6 +307,7 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 		q.Get("code_challenge_method") == "S256" && q.Get("code_challenge") != "" && q.Get("nonce") != "" {
 		code := rand.Text()
 		back["code"] = code
+		q.Set("sid", p.signsIn(q))
 		p.codes[code] = q
 	} else {
 		back["error"] = "invalid_request"
@@ -336,42 +351,67 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		say(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
 		return
 	}
-	now := time.Now().Unix()
-	// Whoever comes signs in as strongly as is asked for.
-	strength := cmp.Or(began.Get("acr_values"), "1")
-	claims := map[string]any{
-		"iss": p.issuer, "sub": "sub-1", "aud": ClientID, "nonce": began.Get("nonce"), "iat": now, "exp": now + 120,
-		"auth_time": now, "acr": strength,
-		"email": "ada@example.org", "email_verified": true, "name": "Ada",
-	}
-	p.change(claims, p.switches.Claims)
+	p.redeemed(began.Get("sid"))
+	claims := p.claims(began)
 	tokens := map[string]any{"access_token": "at", "token_type": "Bearer", "expires_in": 120}
-	if raw := p.sign(claims); raw != "" {
+	if raw := p.sign(p.switches.Sign, p.switches.Typ, claims, p.idKey(), p.eventsKey()); raw != "" {
 		tokens["id_token"] = raw
 	}
 	say(w, http.StatusOK, tokens)
 }
 
-func (p *Provider) sign(claims map[string]any) string {
+// claims are what the ID token says of whoever comes for this sign-in.
+func (p *Provider) claims(began url.Values) map[string]any {
+	now := time.Now().Unix()
+	// They sign in as strongly as is asked for.
+	strength := cmp.Or(began.Get("acr_values"), "1")
+	claims := map[string]any{
+		"iss": p.issuer, "sub": "sub-1", "aud": ClientID, "nonce": began.Get("nonce"), "iat": now, "exp": now + 120,
+		"auth_time": now, "acr": strength, "amr": []string{"pwd"},
+		"email": "ada@example.org", "email_verified": true, "name": "Ada",
+	}
+	if sid := began.Get("sid"); sid != "" {
+		claims["sid"] = sid
+	}
+	p.change(claims, p.switches.Claims)
+	return claims
+}
+
+func (p *Provider) sign(s Sign, typ string, claims map[string]any, right, other jose.JSONWebKey) string {
 	body, err := json.Marshal(claims)
 	must(err)
-	key, name := p.key, p.keyName()
-	switch p.switches.Sign {
+	header := func(alg string) string {
+		said := map[string]string{"alg": alg}
+		if typ != "" {
+			said["typ"] = typ
+		}
+		raw, err := json.Marshal(said)
+		must(err)
+		return part(raw)
+	}
+	key := right
+	switch s {
 	case Missing:
 		return ""
 	case None:
-		return part([]byte(`{"alg":"none","typ":"JWT"}`)) + "." + part(body) + "."
+		return header("none") + "." + part(body) + "."
 	case Secret:
-		text := part([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + part(body)
+		text := header("HS256") + "." + part(body)
 		mac := hmac.New(sha256.New, []byte(ClientSecret))
 		mac.Write([]byte(text))
 		return text + "." + part(mac.Sum(nil))
+	case Other:
+		key = other
 	case Unpublished:
-		key, name = newKey(), "k0"
+		key = jose.JSONWebKey{Key: newKey(), KeyID: "k0"}
 	case Stranger:
-		key = newKey()
+		key.Key = newKey()
 	}
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: jose.JSONWebKey{Key: key, KeyID: name}}, nil)
+	options := &jose.SignerOptions{}
+	if typ != "" {
+		options.WithType(jose.ContentType(typ))
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, options)
 	must(err)
 	signed, err := signer.Sign(body)
 	must(err)

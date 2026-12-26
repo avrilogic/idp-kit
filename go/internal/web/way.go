@@ -24,8 +24,9 @@ type Way struct {
 	// Secret is a password that somebody carried there.
 	Secret string
 	// Key is the program's own, instead of a secret. What it signs counts for
-	// this Issuer alone.
-	Key    *Key
+	// the Issuer alone.
+	Key *Key
+	// Issuer is what the provider calls itself. The guard does not ask for it.
 	Issuer string
 	// Lost gets something when the provider does not know the program.
 	Lost chan struct{}
@@ -37,6 +38,13 @@ func (w *Way) Format(f fmt.State, _ rune) { _, _ = fmt.Fprintf(f, "Way(%s)", w.A
 // Signs says whether it leads to idp's internal address, where a program that
 // signs asks for everything.
 func (w *Way) Signs() bool { return w.Key != nil }
+
+// Own says whether a program may ask for itself at this address, which the
+// provider named: with a key only on the way that it trusts.
+func (w *Way) Own(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && Safe(u) && (!w.Signs() || strings.HasPrefix(address, w.At+"/"))
+}
 
 // Post is a form with the proof of who sends it. With basic a secret goes into
 // the header; RFC 6749, 2.3.1: both parts are encoded like a form first.
@@ -88,6 +96,24 @@ type Ways struct {
 // NewWays begins with this one. Nil: the program is not connected.
 func NewWays(way *Way) *Ways { return &Ways{way: way, bell: make(chan struct{})} }
 
+// Fixed is the one way that settings describe, to idp's internal address.
+func Fixed(address, id, secret string, pem []byte, issuer string) (*Ways, error) {
+	if err := Fits("address", address); err != nil {
+		return nil, err
+	}
+	if err := Named(id, secret); err != nil {
+		return nil, err
+	}
+	var ca *x509.CertPool
+	if len(pem) > 0 {
+		var err error
+		if ca, err = Authority(pem); err != nil {
+			return nil, err
+		}
+	}
+	return NewWays(&Way{HTTP: Client(ca), At: strings.TrimRight(address, "/"), ID: id, Secret: secret, Issuer: issuer}), nil
+}
+
 // Now is the way of this moment, or nil.
 func (w *Ways) Now() *Way {
 	w.mu.Lock()
@@ -121,6 +147,25 @@ func (w *Ways) Wait(ctx context.Context) *Way {
 			return nil
 		}
 	}
+}
+
+// While is ctx until the program goes another way than this one.
+func (w *Ways) While(ctx context.Context, way *Way) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	w.mu.Lock()
+	bell, same := w.bell, w.way == way
+	w.mu.Unlock()
+	if !same {
+		cancel()
+	}
+	go func() {
+		select {
+		case <-bell:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 // Authority reads the certificates of a CA. No others are believed then.

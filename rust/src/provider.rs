@@ -18,13 +18,12 @@ use url::{Url, form_urlencoded};
 
 use crate::key::random;
 use crate::rights::Needed;
+use crate::token::{KEPT, KeySet, Keys};
 use crate::web::{self, Login, Way, clean, safe};
 use crate::{Kind, Person, Proves, Refusal, Settings, Trip, Wish, Wrong, token};
 
 /// Bytes of one answer.
 const MAX_ANSWER: usize = 1 << 20;
-/// How long addresses and keys are kept.
-const KEPT: Duration = Duration::from_secs(60 * 60);
 /// A provider that did not answer is not asked again before: else everybody who
 /// tries waits out the time behind the one before.
 const FAILED: Duration = Duration::from_secs(10);
@@ -32,8 +31,6 @@ const FAILED: Duration = Duration::from_secs(10);
 /// Less than what the guard calls lately: there has to be time left to do what
 /// it was for.
 const ANEW: &str = "300";
-/// A key we do not know fetches the keys anew, but not more often than this.
-const KEYS_APART: Duration = Duration::from_secs(30);
 
 pub(crate) fn refuse<T>(kind: Kind, reason: impl Into<String>) -> Result<T, Refusal> {
     let reason = reason.into();
@@ -85,12 +82,6 @@ struct Known {
     failed: Option<(Instant, Refusal)>,
 }
 
-#[derive(Default)]
-struct Keys {
-    at: Option<Instant>,
-    list: Vec<Jwk>,
-}
-
 /// One provider, for as long as the service runs. It remembers where things are
 /// there, and no person.
 pub struct Provider {
@@ -98,7 +89,7 @@ pub struct Provider {
     redirect: String,
     way: Arc<Way>,
     known: Mutex<Known>,
-    keys: Mutex<Keys>,
+    keys: Keys,
 }
 
 impl fmt::Debug for Provider {
@@ -128,6 +119,7 @@ impl Provider {
             at: issuer.clone(),
             id: settings.client_id,
             login: Login::Secret(settings.client_secret),
+            issuer: issuer.clone(),
             lost: None,
         };
         Ok(Provider::over(Arc::new(way), issuer, settings.redirect))
@@ -141,7 +133,7 @@ impl Provider {
             redirect,
             way,
             known: Mutex::default(),
-            keys: Mutex::default(),
+            keys: Keys::default(),
         }
     }
 
@@ -391,25 +383,8 @@ impl Provider {
         about: &About,
         header: &jsonwebtoken::Header,
     ) -> Result<Vec<Jwk>, Refusal> {
-        #[derive(Deserialize)]
-        struct Set {
-            keys: Vec<Value>,
-        }
-        let mut kept = self.keys.lock().await;
-        let fit = token::fitting(&kept.list, header);
-        // An old list may hold a key that the provider has withdrawn.
-        let enough = if fit.is_empty() { KEYS_APART } else { KEPT };
-        if kept.at.is_some_and(|at| at.elapsed() < enough) {
-            return Ok(fit);
-        }
-        let set: Set = self.get(&about.jwks_uri).await?;
-        // One that this library cannot read is skipped: there may be others.
-        let keys = set.keys.into_iter();
-        kept.list = keys
-            .filter_map(|k| serde_json::from_value(k).ok())
-            .collect();
-        kept.at = Some(Instant::now());
-        Ok(token::fitting(&kept.list, header))
+        let fetch = || self.get::<KeySet>(&about.jwks_uri);
+        self.keys.fitting(header, fetch).await
     }
 
     async fn get<T: DeserializeOwned>(&self, address: &str) -> Result<T, Refusal> {

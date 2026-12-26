@@ -81,27 +81,31 @@ impl TestProvider {
 impl Shared {
     /// What goes wrong before anybody looks at the question. The outer none:
     /// nothing. The inner: there is no answer.
-    fn wrong(
-        &mut self,
-        headers: &HeaderMap,
-        form: &HashMap<String, String>,
-        says: Option<Says>,
-    ) -> Option<Option<Response>> {
+    pub(super) fn astray(&self, says: Option<&Says>) -> Option<Option<Response>> {
         if self.switches.silent {
             return Some(None);
         }
         if self.switches.down {
             return Some(Some(StatusCode::BAD_GATEWAY.into_response()));
         }
-        if let Some(says) = says {
-            let status = StatusCode::from_u16(says.status).expect("a status");
-            return Some(Some(say(status, &says.body)));
+        let says = says?;
+        let status = StatusCode::from_u16(says.status).expect("a status");
+        Some(Some(say(status, &says.body)))
+    }
+
+    /// The same, or it is not the program that it knows.
+    pub(super) fn wrong(
+        &mut self,
+        headers: &HeaderMap,
+        form: &HashMap<String, String>,
+        says: Option<&Says>,
+    ) -> Option<Option<Response>> {
+        let astray = self.astray(says);
+        if astray.is_some() || self.knows(headers, form) {
+            return astray;
         }
-        if !self.knows(headers, form) {
-            let body = json!({ "error": "invalid_client" });
-            return Some(Some(say(StatusCode::UNAUTHORIZED, &body)));
-        }
-        None
+        let body = json!({ "error": "invalid_client" });
+        Some(Some(say(StatusCode::UNAUTHORIZED, &body)))
     }
 
     fn bundle(&self) -> Option<Map<String, Value>> {
@@ -156,7 +160,7 @@ impl Shared {
     }
 }
 
-async fn late(shared: &Common, answer: Option<Response>) -> Response {
+pub(super) async fn late(shared: &Common, answer: Option<Response>) -> Response {
     let slow = shared.lock().expect("nobody panics here").switches.slow;
     tokio::time::sleep(Duration::from_millis(slow)).await;
     match answer {
@@ -177,7 +181,7 @@ pub(super) async fn manifest(
         let text = form.get("manifest").cloned().unwrap_or_default();
         shared.given.said.insert(MANIFEST, form.clone());
         let says = shared.switches.manifest_says.clone();
-        match shared.wrong(&headers, &form, says) {
+        match shared.wrong(&headers, &form, says.as_ref()) {
             Some(wrong) => wrong,
             None => Some(match Manifest::read(&text) {
                 Err(e) => {
@@ -221,7 +225,7 @@ pub(super) async fn bundle(
             let says = shared.switches.rights_says.clone();
             // What a program signed is good for one look.
             if !known || says.is_some() || shared.switches.down || shared.switches.silent {
-                if let Some(wrong) = shared.wrong(&headers, &form, says) {
+                if let Some(wrong) = shared.wrong(&headers, &form, says.as_ref()) {
                     break wrong;
                 }
                 known = true;

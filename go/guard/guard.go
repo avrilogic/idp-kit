@@ -169,7 +169,7 @@ func Start(ctx context.Context, manifest []byte, s Settings, store Store) (*Guar
 	if g.mode, err = ParseMode(string(s.Mode)); err != nil {
 		return nil, err
 	}
-	ways, err := wayOf(s)
+	ways, err := web.Fixed(s.Address, s.ClientID, string(s.ClientSecret), s.CA, "")
 	if err != nil {
 		return nil, err
 	}

@@ -44,6 +44,7 @@ fn outcome(result: &Result<Person, Refusal>) -> &'static str {
             Kind::Invalid => "invalid",
             Kind::SomebodyElse => "somebody_else",
             Kind::NotEnough => "not_enough",
+            Kind::Unconfirmed => "unconfirmed",
         },
     }
 }
@@ -117,6 +118,10 @@ struct Named {
     subject: String,
     email: String,
     name: String,
+    // Not every case is about these.
+    username: Option<String>,
+    session: Option<String>,
+    with: Option<Vec<String>>,
 }
 
 #[tokio::test]
@@ -125,10 +130,14 @@ async fn people() {
         let (_, result) = run(Wish::SignIn, case.switches).await;
         let person = result.unwrap_or_else(|e| panic!("{}: {e}", case.name));
         assert!(person.issuer.starts_with("http://127.0.0.1:"));
+        let username = person.username.unwrap_or_default();
         let named = Named {
             subject: person.subject,
             email: person.email.unwrap_or_default(),
             name: person.name.unwrap_or_default(),
+            username: case.person.username.as_ref().map(|_| username),
+            session: case.person.session.as_ref().map(|_| person.session),
+            with: case.person.with.as_ref().map(|_| person.with),
         };
         assert_eq!(named, case.person, "{}", case.name);
     }
