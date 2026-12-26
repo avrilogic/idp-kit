@@ -88,9 +88,9 @@ sequenceDiagram
 1. **The store** (`KeyStore`): *load* and *swap* of one text, a row in the database. *swap* writes only if the text before still stands there, in one
    transaction. **What stands in it is a private key**: seal it if the program can seal, and keep it out of what people may export.
 2. `Idp::open` / `idpkit.Open` at the start, with the line if there is one, and what the program says about itself. It does not wait for idp.
-3. `provider()` for each request. None: do not show the button, or say that idp is not connected.
+3. `provider()` for each request. None: do not show the button, or say that idp is not connected. `provider.host()` / `Host` is what the button names: *Sign in with id.example.org*.
 4. `connect(line)` for a page on which an administrator pastes a line. **Ask for the password again before:** whoever names the idp decides who people are.
-   Show `state()` there.
+   Show `state()` there. An error of `connect` is a line that cannot be read, or the store: `Wrong::line` / `*idpkit.WrongLine` says which part of the line is wrong, for the page.
    `usable(address)` / `Usable` says beforehand whether idp can send people back to the program's own address.
 5. The guard: `Guard::with` / `guard.With` instead of `start`. It waits for the connection and follows it.
 
@@ -112,6 +112,9 @@ sequenceDiagram
 - A copy of the database at another address does not sign anybody in and sends no manifest, until somebody says what it is.
 - A line without a pairing key is no secret. It tells a connected program that idp's internal address or its CA is another one; one that is not connected
   [asks](#asking-without-a-pairing-key) with it.
+- A program that came to its connection in another way, such as a part of another program, passes it itself: `Idp::known` / `idpkit.Known` with issuer, address, client id, private key and CA.
+  Nothing is kept then. `connection()` / `Connection` gives what stands now, for a part of the program that has to sign as well. **It holds the private key.**
+- If idp has several addresses under its internal name, one that is silent costs 2 s, and then the next one is tried.
 - The log says `connected with …`, `not connected with idp yet: …` (it goes on trying) or `not connected with idp: …` (somebody has to do something).
 
 ### Asking without a pairing key
@@ -171,7 +174,8 @@ To connect a program that signs in with idp already:
 4. Keep `person.session` **with the session** of the program. After proving once more it is another one: write the new one into the session, and `forget` the old one.
 5. **At each request** of such a session: `session(sid)`, before anything is answered. It looks into the memory of the program and not at idp.
 6. **What stays open**, such as a WebSocket or a stream of events: wait for `session_ends` / `SessionEnds` beside it, and close it then.
-7. **API keys and agents** that belong to somebody with an account at idp: `account(sub)` at each request, `account_ends` / `AccountEnds` for what stays open.
+7. **API keys of the program's own** that belong to somebody with an account at idp: `account(sub)` at each request, `account_ends` / `AccountEnds` for what stays open.
+   For [keys of idp](#keys-of-agents-and-scripts) the guard has looked already.
    The same for a session that began with the program's own password, if the account is connected with idp.
 8. **Signing out here:** `forget(sid)`, and delete the session. idp ends its own when they compare next, a day later at most. Whoever wants to sign out there at once still
    sends the browser to idp.
@@ -336,7 +340,7 @@ only what belongs to the one they are doing.
 4. As long as one is chosen, a line on every page says so, with the way back to all roles. The code `other_role` in a refusal says that another role of theirs has the action.
 
 - It only takes away. A role that they do not have (any more) gives nothing.
-- A key has its own list of actions and no `chosen`. Whoever makes a key with a chosen role can give it no more than that role has: ask `check` with it, as for everything.
+- A key of the program's own has its own list of actions and no `chosen`. Whoever makes a key with a chosen role can give it no more than that role has: ask `check` with it, as for everything.
 - It protects nothing: whoever has the session can switch back. So going back must always be possible, whatever the chosen role contains.
 - Roles that an administrator made at idp are not in the list, because idp does not tell their names. Without a choice they count like all others.
 
@@ -389,6 +393,58 @@ sequenceDiagram
 | `… older than ours …` | idp was restored without its new epoch, or it is another idp |
 | `asked for what the manifest does not say: …` | a mistake in the program, or idp has not accepted the new version yet |
 
+## Keys of agents and scripts
+
+Needs idp (from the version that gives bundles in format 2) and [the guard](#what-somebody-may-do) in the mode `idp` or `compare`. People make a key at idp, for an agent such as Claude or for
+a script, or they connect an app there; the program has no page for it and keeps nothing. A key acts for its owner: it may do what it was made for **and** what they may do themselves,
+whichever is less, and never what only a person can do.
+
+```mermaid
+flowchart LR
+    R[request] --> M{guard.machine<br/>with the header}
+    M -- "none: no key of idp" --> S[session, or a key<br/>of the program's own]
+    M -- "not good" --> N["401 with challenge,<br/>or 503"]
+    M -- "a machine" --> A[account of its owner,<br/>by sub]
+    A --> C{guard.check<br/>with the machine}
+    C --> Y[done by<br/>“Ada #40;agent: claude#41;”]
+    C -- no --> F["403: the words of the refusal"]
+```
+
+For a program that has an API:
+
+1. **First of all**, before any session is looked for: `guard.machine(header)` / `g.Machine(ctx, header)` with the value of `Authorization`, and never with something out of the address: that ends in logs.
+   - *none*: there is no key of idp in it. Go on as always, with the session and its protection against requests from other sites, or with a key of the program's own.
+   - *refused*: answer `refused.status()`. With 401 goes the header `WWW-Authenticate`: `challenge(refused, …)`. 503 means that idp has to be asked and does not answer; the key may be
+     good. **Do not try the session then.** The reason goes to the log and holds nothing of the key.
+   - *a machine*: go on here.
+2. Look up the account by `machine.sub`. Nobody here is connected with it: 403.
+3. **No cookie, and no check for requests from other sites:** no browser sends this header by itself. Nothing for a session either: no chosen role, no "see it as somebody else", nothing that is switched off
+   for a while.
+4. `check` with the machine in the account. `now` needs only the address it comes from; how somebody signed in counts for nothing here.
+5. A no is a 403 with the words of `for_person`, also for an agent: it reads *This key was not made for “Write pages” (page.edit).* and can ask its owner for `page.edit` at idp. The web app finds the
+   name as `name` beside the code `key`. What needs a proof is `in_person`: nobody can sign in again for a key.
+6. **Who did it:** `machine.by("Ada")` is *Ada (agent: claude)* or *Ada (script: backup)*, with the name of the owner as the program knows it. Keep `machine.id` and `machine.sub` beside it, for names
+   change. The guard's own line has `by=agent:<id>`.
+7. What stays open, such as a stream, asks `machine` again from time to time, once a minute for instance: a key that is ended counts no more within a second or two.
+
+- A key works the moment it is made. If the guard does not know it, it asks idp at once, for 5 s at most and once a second for all together, however many try.
+- idp may be away: keys go on like the rights, for 24 hours, and what manages for 15 minutes.
+- With `own`, no key of idp is good. With `compare` the program's own roles decide what the owner may do, and the key limits it.
+- idp hears which keys are used, up to half a minute later, and shows it to their owners.
+- An idp from before knows no keys. Then every one is refused, and nothing else changes.
+
+### A program with MCP
+
+An app that brings no key finds idp by itself, and its owner connects it there. The program says where:
+
+1. `Resource::new("https://notes.example.org/mcp", provider.issuer())` / `guard.NewResource`. **The host has to be the one of the address for the way back from signing in**: by it idp knows the program.
+   Two programs at one host cannot be connected.
+2. Answer `resource.path()` with `resource.json()`, `application/json`, to everybody.
+3. Without a key, or with one that is not good: 401 with `challenge(refused, resource)`. An app begins, or renews what it has, because of this header, so it must not be missing.
+4. A 403 gets `decision.challenge(resource)` / `Challenge` as its `WWW-Authenticate`, if there is one: the app can ask the owner for more. None: more would not help.
+
+The program does not see whether somebody made a key by hand or connected an app, and need not know.
+
 ## Tests
 
 Both packages bring a provider for tests, a real server that misbehaves on request: `oidctest` in Go, the feature `testing` in Rust.
@@ -405,3 +461,8 @@ It takes the password `PASSWORD` / `oidctest.Password` for `ada@example.org`, un
 `said("/authorize")` and so on are what the program sent last, `compared()` what it told of itself. The switches: `redirect_to_web` sends people on to the browser, `code_for_another` gives the
 code of somebody else, `challenge_says`, `password_says` and `push_says` say anything instead (`slow_down`, `weak_password`, `unauthorized_client`, a word that nobody knows), `claims`
 with `idp_purpose` leaves the purpose out or sends a wrong one, and `answer` with `access_denied` is the person's no.
+
+It makes keys for agents and scripts: `make_key` returns the text of one, `connect` what an app gets, `new_secret` gives another text and keeps the one before for a while, `end_key` ends it at once.
+`used()` are those that the program has told of. The switch `format_1` is an idp that knows no keys yet.
+
+**Time:** `later(…)` / `Later` lets hours pass for every guard and every watch that asks it. To test 20 minutes or 25 hours without idp: the switch `silent`, then `later`.
