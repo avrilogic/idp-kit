@@ -41,6 +41,7 @@ use tokio::sync::watch;
 use url::form_urlencoded;
 
 use crate::Settings;
+pub use connect::CODE;
 pub use rights::Says;
 
 /// The service as the test provider knows it.
@@ -84,6 +85,9 @@ pub struct Switches {
     pub register_says: Option<Says>,
     /// Registers it, and the answer gets lost.
     pub answer_lost: bool,
+    /// Lets a program without a pairing key wait for
+    /// [`approve`](TestProvider::approve).
+    pub may_ask: bool,
 }
 
 /// Who signs the ID token.

@@ -30,6 +30,9 @@ const APART: Duration = Duration::from_secs(1);
 const APART_AT_MOST: Duration = Duration::from_secs(60);
 /// idp is not asked more often whether it still knows the program.
 const LOOKS_APART: Duration = Duration::from_secs(10);
+/// So long a program that waits for an administrator asks as often as idp wants,
+/// and later once a minute.
+const EAGER: Duration = Duration::from_secs(10 * 60);
 /// How what is kept is written.
 const FORMAT: u8 = 1;
 
@@ -90,6 +93,14 @@ pub enum State {
     /// It tries, and goes on trying. The text says what hinders it, for an
     /// administrator.
     Connecting(Option<String>),
+    /// It has no pairing key and waits for an administrator of idp. Show this to
+    /// administrators of the program only.
+    Asking {
+        /// What the administrator has to type.
+        code: String,
+        /// Where: a page at idp.
+        link: String,
+    },
     /// Connected, under this name at idp.
     Connected(String),
     /// It does not work, and somebody has to do something.
@@ -109,8 +120,12 @@ pub struct Trouble {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Why {
-    /// The pairing key was used, is too old, was withdrawn, or there is none.
+    /// The pairing key was used, is too old, was withdrawn, or there is none and
+    /// programs may not ask.
     Refused,
+    /// The program asked, and an administrator of idp said no. It asks again only
+    /// if somebody pastes the line.
+    Declined,
     /// The pairing key was made for another address.
     OtherHost,
     /// Somebody else answers in place of idp. Nothing was said to them.
@@ -130,6 +145,7 @@ impl Why {
     pub fn as_str(self) -> &'static str {
         match self {
             Why::Refused => "refused",
+            Why::Declined => "declined",
             Why::OtherHost => "other_host",
             Why::NotIdp => "not_idp",
             Why::Settings => "settings",
@@ -210,6 +226,9 @@ impl Idp {
     /// What was kept counts, and the line does not matter any more, unless it
     /// brings a pairing key that this program has not used yet.
     ///
+    /// A line without a pairing key asks: the program waits, with a code, until
+    /// an administrator of idp says yes.
+    ///
     /// # Errors
     ///
     /// A line or an address that cannot be used, or a store that cannot.
@@ -219,7 +238,7 @@ impl Idp {
         store: impl KeyStore,
         log: Log,
     ) -> Result<Idp, Wrong> {
-        web::fits("redirect", &about.redirect)?;
+        usable(&about.redirect)?;
         let line = line.map(Line::read).transpose()?;
         let (held, held_here) = watch::channel(Held {
             state: State::Off,
@@ -238,10 +257,13 @@ impl Idp {
             look: false,
             looked: None,
             failed: 0,
+            every: Duration::ZERO,
+            code: String::new(),
+            since: Instant::now(),
             said: String::new(),
         };
-        worker.begin(line).await?;
-        worker.show(None)?;
+        let declined = worker.begin(line).await?;
+        worker.show(declined)?;
         let (orders, inbox) = mpsc::channel(1);
         Ok(Idp {
             held: held_here,
@@ -287,6 +309,16 @@ impl Idp {
     }
 }
 
+/// Whether idp can send people back to this address: with https, or on this
+/// machine. [`Idp::open`] refuses all others.
+///
+/// # Errors
+///
+/// It cannot.
+pub fn usable(redirect: &str) -> Result<(), Wrong> {
+    web::fits("redirect", redirect)
+}
+
 /// What stands in the store.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Kept {
@@ -297,6 +329,9 @@ struct Kept {
     /// sent: an answer may get lost, and the pairing key works once.
     #[serde(skip_serializing_if = "Option::is_none")]
     next: Option<Begun>,
+    /// The idp at which an administrator said no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    declined: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -339,11 +374,43 @@ enum Said {
     No(Trouble),
     /// It may work the next time.
     Later(String),
+    /// An administrator has to say yes; idp wants to be asked again after this.
+    Waits(String, String, Duration),
 }
 
 fn no(why: Why, reason: impl Into<String>) -> Said {
     let reason = reason.into();
     Said::No(Trouble { why, reason })
+}
+
+/// Whoever got a no does not ask again by itself.
+fn declined() -> Trouble {
+    Trouble {
+        why: Why::Declined,
+        reason: "an administrator of idp said no".into(),
+    }
+}
+
+/// How long a program that waits for an administrator waits until it asks again.
+fn pace(every: Duration, waited: Duration) -> Duration {
+    if !every.is_zero() && waited > EAGER {
+        return every.max(APART_AT_MOST);
+    }
+    every
+}
+
+/// Reads for what an administrator has to be asked. The page of the program shows
+/// it, so nothing else than a code and an address at idp gets there.
+fn waits(line: &Line, body: &Value) -> Said {
+    let text = |name: &str| body[name].as_str().unwrap_or_default().to_owned();
+    let (code, link) = (text("code"), text("link"));
+    let letter = |b: u8| b == b'-' || b.is_ascii_digit() || b.is_ascii_uppercase();
+    let is_code = (1..=20).contains(&code.len()) && code.bytes().all(letter);
+    if !is_code || !link.starts_with(&format!("{}/", line.issuer)) || clean(&link) != link {
+        return Said::Later("idp says that it waits, but not for what".into());
+    }
+    let every = body["interval"].as_u64().unwrap_or(0).clamp(1, 60);
+    Said::Waits(code, link, Duration::from_secs(every))
 }
 
 struct Worker<S> {
@@ -361,6 +428,11 @@ struct Worker<S> {
     look: bool,
     looked: Option<Instant>,
     failed: u32,
+    /// How often idp wants to be asked by a program that waits, with this code
+    /// since then.
+    every: Duration,
+    code: String,
+    since: Instant,
     /// What was logged last.
     said: String,
 }
@@ -417,9 +489,10 @@ impl<S: KeyStore> Worker<S> {
         Err(Wrong("the store: it is changed again and again".into()))
     }
 
-    async fn begin(&mut self, line: Option<Line>) -> Result<(), Wrong> {
+    /// Returns what hinders the line, if it is not even tried.
+    async fn begin(&mut self, line: Option<Line>) -> Result<Option<Trouble>, Wrong> {
         self.load().await?;
-        let Some(line) = line else { return Ok(()) };
+        let Some(line) = line else { return Ok(None) };
         let mut other = false;
         if let Some(now) = &self.kept.now {
             let known = Line::read(&now.line)?;
@@ -430,7 +503,11 @@ impl<S: KeyStore> Worker<S> {
                 true,
                 "the line names another idp, without a new pairing key; the one that is connected goes on".into(),
             );
-            return Ok(());
+            return Ok(None);
+        }
+        let no = self.kept.declined.as_ref() == Some(&line.issuer);
+        if no && self.kept.now.is_none() && line.key.is_none() {
+            return Ok(Some(declined()));
         }
         self.change(|kept| {
             match (&mut kept.now, &mut kept.next) {
@@ -438,11 +515,15 @@ impl<S: KeyStore> Worker<S> {
                 // The same key pair: maybe idp knows it already, and only the
                 // answer got lost.
                 (_, Some(next)) if next.line == line.write(true) => {}
-                (_, next) => *next = Some(Begun::new(&line)?),
+                (_, next) => {
+                    *next = Some(Begun::new(&line)?);
+                    kept.declined = None;
+                }
             }
             Ok(())
         })
-        .await
+        .await?;
+        Ok(None)
     }
 
     /// Shows what is kept, as far as that can be said without idp.
@@ -536,6 +617,8 @@ impl<S: KeyStore> Worker<S> {
             wait = most
                 .min(APART_AT_MOST)
                 .mul_f64(rand::rng().random_range(0.5..1.0));
+        } else if self.kept.next.is_some() {
+            wait = pace(self.every, self.since.elapsed());
         }
         if let Some(at) = self.looked.filter(|_| self.kept.next.is_none()) {
             wait = wait.max(LOOKS_APART.saturating_sub(at.elapsed()));
@@ -573,9 +656,14 @@ impl<S: KeyStore> Worker<S> {
                 false => Ok(self.held.borrow().state.clone()),
             };
         }
-        let next = Begun::new(&line)?;
+        // The same line once more: the key, and with it the code, stay.
+        let there = self.kept.next.clone();
+        let next = match there.filter(|next| next.line == line.write(true)) {
+            Some(next) => next,
+            None => Begun::new(&line)?,
+        };
         self.change(|kept| {
-            kept.next = Some(next.clone());
+            (kept.next, kept.declined) = (Some(next.clone()), None);
             Ok(())
         })
         .await?;
@@ -587,11 +675,35 @@ impl<S: KeyStore> Worker<S> {
     async fn pair(&mut self, next: Begun) -> Result<State, Wrong> {
         let line = Line::read(&next.line)?;
         let key = OwnKey::read(&next.key)?;
-        match self.knock(&line, &key, line.key.as_ref(), None).await {
+        let said = self.knock(&line, &key, line.key.as_ref(), None).await;
+        self.every = Duration::ZERO;
+        match said {
             Said::Later(why) => Ok(self.hindered(why)),
+            Said::Waits(code, link, every) => {
+                if self.code != code {
+                    (self.code, self.since) = (code.clone(), Instant::now());
+                }
+                (self.failed, self.every) = (0, every);
+                self.say(
+                    false,
+                    format!(
+                        "asks {} to be connected; an administrator there needs the code {code}: {link}",
+                        line.issuer
+                    ),
+                );
+                let state = State::Asking { code, link };
+                // An older connection goes on.
+                if self.ways.borrow().is_none() {
+                    self.held.send_modify(|held| held.state = state.clone());
+                }
+                Ok(state)
+            }
             Said::No(trouble) => {
                 self.change(|kept| {
                     kept.next.take_if(|there| *there == next);
+                    if trouble.why == Why::Declined {
+                        kept.declined = Some(line.issuer.clone());
+                    }
                     Ok(())
                 })
                 .await?;
@@ -643,6 +755,8 @@ impl<S: KeyStore> Worker<S> {
         let key = OwnKey::read(&now.key)?;
         match self.knock(&line, &key, None, Some(&now.client_id)).await {
             Said::Later(why) => return Ok(self.hindered(why)),
+            // Not for a program that says who it is.
+            Said::Waits(..) => return Ok(self.hindered("idp takes it for a new one".into())),
             Said::No(t) if t.why == Why::Refused => {
                 let why = Why::Unknown;
                 let reason = "idp does not know this program any more; it has to be connected anew";
@@ -731,6 +845,7 @@ impl<S: KeyStore> Worker<S> {
                     },
                 }
             }
+            202 => waits(line, &body),
             // The pairing key is still open: nothing is lost by trying again.
             400 if body["error"] == "invalid_dpop_proof" => Said::Later(format!(
                 "{}; is the clock of this machine right?",
@@ -747,6 +862,7 @@ impl<S: KeyStore> Worker<S> {
                     host(&self.about.redirect)
                 ),
             ),
+            403 if body["error"] == "access_denied" && pairing.is_none() => Said::No(declined()),
             401 | 403 if pairing.is_none() => {
                 no(Why::Refused, "idp takes no program without a pairing key")
             }
@@ -864,4 +980,18 @@ fn certificates(pem: &[u8]) -> Vec<(Vec<u8>, String)> {
         Some((der, format!("{BEGIN}\n{}\n{END}\n", body.trim())))
     };
     bodies.filter_map(read).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, pace};
+
+    #[test]
+    fn asks_less_often_after_a_while() {
+        let (five, minute) = (Duration::from_secs(5), Duration::from_secs(60));
+        assert_eq!(pace(Duration::ZERO, 60 * minute), Duration::ZERO);
+        assert_eq!(pace(five, Duration::ZERO), five);
+        assert_eq!(pace(five, 10 * minute), five);
+        assert_eq!(pace(five, 11 * minute), minute);
+    }
 }

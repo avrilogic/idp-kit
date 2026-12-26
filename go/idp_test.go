@@ -181,6 +181,8 @@ func TestPairing(t *testing.T) {
 		switch s.Status {
 		case idpkit.Connected:
 			reason = s.ClientID
+		case idpkit.Asking:
+			reason = s.Code
 		case idpkit.Trouble:
 			got = string(s.Why)
 		}
@@ -188,7 +190,7 @@ func TestPairing(t *testing.T) {
 			t.Errorf("%s: %s, %s; want %s, %s", c.Name, got, reason, c.Want, c.Reason)
 		}
 		// Only what may still work is tried again.
-		if store.holds("idpp_") != (c.Want == "connecting") {
+		if store.holds(`"next"`) != (c.Want == "connecting" || c.Want == "asking") {
 			t.Errorf("%s: %s", c.Name, store.last())
 		}
 		stop()
@@ -245,6 +247,67 @@ func TestOneLineAndNothingElse(t *testing.T) {
 	text := store.last()
 	if s := connect(t, i, line); s != fine || !bytes.Equal(text, store.last()) {
 		t.Errorf("%+v, %s", s, store.last())
+	}
+}
+
+func TestAskingWithoutAPairingKey(t *testing.T) {
+	there := provider(t)
+	there.Set(oidctest.Switches{MayAsk: true})
+	line := there.Line()
+	line = line[:strings.Index(line, "#")+1]
+	store := &memory{}
+	i, stop := open(t, line, about(), store)
+	s := until(t, i, is(idpkit.Asking))
+	if s.Code != oidctest.Code || !strings.HasSuffix(s.Link, "/admin/connect?code="+oidctest.Code) || i.Provider() != nil {
+		t.Errorf("%+v", s)
+	}
+
+	// Started again, or pasted once more: it is the same program that asks.
+	key := there.Registration()["jwks"]
+	stop()
+	i, stop = open(t, line, about(), store)
+	until(t, i, is(idpkit.Asking))
+	connect(t, i, line)
+	if !reflect.DeepEqual(there.Registration()["jwks"], key) {
+		t.Error("another key")
+	}
+
+	// After a no it does not ask by itself, not even when it is started again.
+	there.Decline()
+	if s := until(t, i, is(idpkit.Trouble)); s.Why != idpkit.Declined {
+		t.Errorf("%+v", s)
+	}
+	stop()
+	before := there.Asked(register)
+	i, _ = open(t, line, about(), store)
+	if s := i.State(); s.Why != idpkit.Declined {
+		t.Errorf("%+v", s)
+	}
+	time.Sleep(300 * time.Millisecond)
+	asked(t, there, register, before)
+
+	// Somebody pastes the line and so begins anew.
+	if s := connect(t, i, line); s.Status != idpkit.Asking || reflect.DeepEqual(there.Registration()["jwks"], key) {
+		t.Errorf("%+v", s)
+	}
+	there.Approve()
+	until(t, i, is(idpkit.Connected))
+	signIn(t, there, i)
+	if store.holds("declined") || store.holds(`"next"`) || i.Provider().Issuer() != there.URL {
+		t.Errorf("%s, %s", store.last(), i.Provider().Issuer())
+	}
+}
+
+func TestPace(t *testing.T) {
+	for _, c := range []struct{ every, waited, want time.Duration }{
+		{0, time.Hour, 0},
+		{5 * time.Second, 0, 5 * time.Second},
+		{5 * time.Second, 10 * time.Minute, 5 * time.Second},
+		{5 * time.Second, 11 * time.Minute, time.Minute},
+	} {
+		if got := idpkit.Pace(c.every, c.waited); got != c.want {
+			t.Errorf("%v after %v: %v", c.every, c.waited, got)
+		}
 	}
 }
 

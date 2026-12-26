@@ -32,7 +32,13 @@ pub(super) struct Connected {
     seen: HashSet<String>,
     said: Option<Value>,
     ca: String,
+    /// The key of a program that asks.
+    asks: Option<Value>,
+    declined: bool,
 }
+
+/// The code of a program that asks to be connected.
+pub const CODE: &str = "WDJB-MJHT";
 
 impl TestProvider {
     /// A line with a new pairing key, for [`Idp::connect`](crate::Idp::connect).
@@ -47,6 +53,19 @@ impl TestProvider {
     /// stands in front of it.
     pub fn set_ca(&self, pem: &str) {
         self.shared().connected.ca = pem.to_owned();
+    }
+
+    /// Connects the program that asks, as an administrator with the code does.
+    pub fn approve(&self) {
+        let mut shared = self.shared();
+        let key = shared.connected.asks.take().expect("a program that asks");
+        let redirects = addresses(shared.connected.said.as_ref());
+        shared.connected.program = Some(Registered { key, redirects });
+    }
+
+    /// Says no to the program that asks.
+    pub fn decline(&self) {
+        self.shared().connected.declined = true;
     }
 
     /// Does not know the program any more that connected itself.
@@ -66,6 +85,12 @@ impl TestProvider {
     pub fn registration(&self) -> Option<Value> {
         self.shared().connected.said.clone()
     }
+}
+
+fn addresses(said: Option<&Value>) -> Vec<String> {
+    let all = said.and_then(|said| said["redirect_uris"].as_array());
+    let all = all.map(Vec::as_slice).unwrap_or_default().iter();
+    all.filter_map(|r| r.as_str().map(str::to_owned)).collect()
 }
 
 /// Reads what the holder of this key signed for one call.
@@ -132,23 +157,34 @@ impl Shared {
         if known.is_none_or(|program| program.key != key) {
             let pairing = headers.get(header::AUTHORIZATION);
             let pairing = pairing.and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
+            if pairing.is_none() && self.switches.may_ask && said.get("client_id").is_none() {
+                return self.waits(said, key);
+            }
             let open = pairing.is_some_and(|key| self.connected.open.remove(key));
             if !open || said.get("client_id").is_some() {
                 return refuse(StatusCode::UNAUTHORIZED, "invalid_token");
             }
-            let all = said["redirect_uris"].as_array().cloned();
-            let all = all.unwrap_or_default().into_iter();
-            let redirects = all.filter_map(|r| r.as_str().map(str::to_owned));
-            self.connected.program = Some(Registered {
-                key,
-                redirects: redirects.collect(),
-            });
+            let redirects = addresses(Some(&said));
+            self.connected.program = Some(Registered { key, redirects });
         }
         self.connected.said = Some(said);
         let program = self.connected.program.as_ref();
         let redirects = program.map(|p| p.redirects.clone()).unwrap_or_default();
         let body = json!({ "client_id": CLIENT_ID, "redirect_uris": redirects });
         say(StatusCode::CREATED, &body)
+    }
+
+    fn waits(&mut self, said: Value, key: Value) -> Response {
+        self.connected.said = Some(said);
+        if self.connected.asks.as_ref() != Some(&key) {
+            (self.connected.asks, self.connected.declined) = (Some(key), false);
+        }
+        if self.connected.declined {
+            return say(StatusCode::FORBIDDEN, &json!({ "error": "access_denied" }));
+        }
+        let link = format!("{}/admin/connect?code={CODE}", self.issuer);
+        let body = json!({ "code": CODE, "link": link, "interval": 1 });
+        say(StatusCode::ACCEPTED, &body)
     }
 }
 

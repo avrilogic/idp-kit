@@ -108,6 +108,15 @@ impl fmt::Debug for Provider {
 }
 
 impl Provider {
+    /// The provider's own name for itself, an address. What an account is linked
+    /// with belongs to it.
+    #[must_use]
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+}
+
+impl Provider {
     /// Checks the settings. Opens no connection.
     pub fn new(settings: Settings) -> Result<Provider, Wrong> {
         web::fits("issuer", &settings.issuer)?;

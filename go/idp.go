@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,9 @@ const (
 	apartAtMost = time.Minute
 	// looksApart: idp is not asked more often whether it still knows the program.
 	looksApart = 10 * time.Second
+	// eager: so long a program that waits for an administrator asks as often as
+	// idp wants, and later once a minute.
+	eager = 10 * time.Minute
 	// format is how what is kept is written.
 	format = 1
 )
@@ -82,6 +86,9 @@ const (
 	Off Status = "off"
 	// Connecting: it tries, and goes on trying. Reason says what hinders it.
 	Connecting Status = "connecting"
+	// Asking: it has no pairing key and waits for an administrator of idp, who
+	// needs Code. Show it to administrators of the program only, with Link.
+	Asking Status = "asking"
 	// Connected, as ClientID at idp.
 	Connected Status = "connected"
 	// Trouble: it does not work, and somebody has to do something: Why.
@@ -93,6 +100,9 @@ type State struct {
 	Status Status
 	// ClientID is what the program is called at idp.
 	ClientID string
+	// Code is what an administrator of idp has to type to connect this program,
+	// and Link is where.
+	Code, Link string
 	// Why is what a page can say about trouble.
 	Why Why
 	// Reason is for the log and for administrators: parts of it come from
@@ -105,8 +115,11 @@ type Why string
 
 const (
 	// Refused: the pairing key was used, is too old, was withdrawn, or there is
-	// none.
+	// none and programs may not ask.
 	Refused Why = "refused"
+	// Declined: the program asked, and an administrator of idp said no. It asks
+	// again only if somebody pastes the line.
+	Declined Why = "declined"
 	// OtherHost: the pairing key was made for another address.
 	OtherHost Why = "other_host"
 	// NotIdp: somebody else answers in place of idp. Nothing was said to them.
@@ -169,9 +182,12 @@ func (i *Idp) Format(f fmt.State, _ rune) { _, _ = fmt.Fprintf(f, "Idp(%s)", i.S
 // What was kept counts, and the line does not matter any more, unless it brings
 // a pairing key that this program has not used yet.
 //
+// A line without a pairing key asks: the program waits, with a code, until an
+// administrator of idp says yes.
+//
 // The error: a line or an address that cannot be used, or a store that cannot.
 func Open(ctx context.Context, text string, about About, store KeyStore, log *slog.Logger) (*Idp, error) {
-	if err := web.Fits("redirect", about.Redirect); err != nil {
+	if err := Usable(about.Redirect); err != nil {
 		return nil, err
 	}
 	if log == nil {
@@ -187,15 +203,20 @@ func Open(ctx context.Context, text string, about About, store KeyStore, log *sl
 		}
 		l = &read
 	}
-	if err := w.begin(ctx, l); err != nil {
+	declined, err := w.begin(ctx, l)
+	if err != nil {
 		return nil, err
 	}
-	if err := w.show(nil); err != nil {
+	if err := w.show(declined); err != nil {
 		return nil, err
 	}
 	go w.run(ctx)
 	return i, nil
 }
+
+// Usable says whether idp can send people back to this address: with https, or
+// on this machine. [Open] refuses all others.
+func Usable(redirect string) error { return web.Fits("redirect", redirect) }
 
 // State is where the connection stands.
 func (i *Idp) State() State {
@@ -259,6 +280,8 @@ type stored struct {
 	// Next is a line that is being tried, with the key for it. Kept before
 	// anything is sent: an answer may get lost, and the pairing key works once.
 	Next *begun `json:"next,omitempty"`
+	// Declined is the idp at which an administrator said no.
+	Declined string `json:"declined,omitempty"`
 }
 
 type begun struct {
@@ -312,6 +335,9 @@ type said struct {
 	// no is final. Later: it may work the next time.
 	no    *State
 	later string
+	// waits for an administrator, and is asked again after every.
+	waits *State
+	every time.Duration
 }
 
 func no(why Why, reason string, args ...any) said {
@@ -334,6 +360,11 @@ type worker struct {
 	look   bool
 	looked time.Time
 	failed int
+	// every: how often idp wants to be asked by a program that waits, with this
+	// code since then.
+	every time.Duration
+	code  string
+	since time.Time
 	// last is what was logged last.
 	last string
 }
@@ -401,21 +432,30 @@ func (w *worker) change(ctx context.Context, change func(*stored) error) error {
 	return errors.New("the store: it is changed again and again")
 }
 
-func (w *worker) begin(ctx context.Context, l *line) error {
+// declined: whoever got a no does not ask again by itself.
+func declined() *State {
+	return &State{Status: Trouble, Why: Declined, Reason: "an administrator of idp said no"}
+}
+
+// begin returns what hinders the line, if it is not even tried.
+func (w *worker) begin(ctx context.Context, l *line) (*State, error) {
 	if err := w.load(ctx); err != nil || l == nil {
-		return err
+		return nil, err
 	}
 	if now := w.kept.Now; now != nil && !now.bringsNewKey(*l) {
 		known, err := readLine(now.Line)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if known.Issuer != l.Issuer {
 			w.say(slog.LevelWarn, "the line names another idp, without a new pairing key; the one that is connected goes on")
-			return nil
+			return nil, nil
 		}
 	}
-	return w.change(ctx, func(k *stored) error {
+	if w.kept.Now == nil && l.Key == "" && w.kept.Declined == l.Issuer {
+		return declined(), nil
+	}
+	return nil, w.change(ctx, func(k *stored) error {
 		switch {
 		case k.Now != nil && !k.Now.bringsNewKey(*l):
 			return k.Now.moved(*l)
@@ -425,7 +465,7 @@ func (w *worker) begin(ctx context.Context, l *line) error {
 			return nil
 		}
 		next, err := newBegun(*l)
-		k.Next = &next
+		k.Next, k.Declined = &next, ""
 		return err
 	})
 }
@@ -528,14 +568,26 @@ func (w *worker) run(ctx context.Context) {
 // moment.
 func (w *worker) pause() time.Duration {
 	var pause time.Duration
-	if w.failed > 0 {
+	switch {
+	case w.failed > 0:
 		most := min(apart<<(min(w.failed, 7)-1), apartAtMost)
 		pause = time.Duration(float64(most) * (0.5 + rand.Float64()/2))
+	case w.kept.Next != nil:
+		pause = pace(w.every, time.Since(w.since))
 	}
 	if w.kept.Next == nil && !w.looked.IsZero() {
 		pause = max(pause, looksApart-time.Since(w.looked))
 	}
 	return pause
+}
+
+// pace is how long a program that waits for an administrator waits until it asks
+// again.
+func pace(every, waited time.Duration) time.Duration {
+	if every > 0 && waited > eager {
+		return max(every, apartAtMost)
+	}
+	return every
 }
 
 func (w *worker) step(ctx context.Context) (State, error) {
@@ -574,8 +626,12 @@ func (w *worker) paste(ctx context.Context, l line) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
+	if there := w.kept.Next; there != nil && there.Line == next.Line {
+		// The same line once more: the key, and with it the code, stay.
+		next = *there
+	}
 	if err := w.change(ctx, func(k *stored) error {
-		k.Next = &begun{next.Line, next.Key}
+		k.Next, k.Declined = &begun{next.Line, next.Key}, ""
 		return nil
 	}); err != nil {
 		return State{}, err
@@ -600,11 +656,29 @@ func (w *worker) pair(ctx context.Context, next begun) (State, error) {
 		}
 	}
 	s := w.knock(ctx, l, key, "")
+	w.every = s.every
 	if s.later != "" {
 		return w.hindered(s.later), nil
 	}
+	if s.waits != nil {
+		if w.code != s.waits.Code {
+			w.code, w.since = s.waits.Code, time.Now()
+		}
+		w.failed = 0
+		w.say(slog.LevelInfo, fmt.Sprintf("asks %s to be connected; an administrator there needs the code %s: %s", l.Issuer, s.waits.Code, s.waits.Link))
+		if w.ways.Now() == nil { // an older connection goes on
+			w.set(*s.waits, nil)
+		}
+		return *s.waits, nil
+	}
 	if s.no != nil {
-		if err := w.change(ctx, func(k *stored) error { drop(k); return nil }); err != nil {
+		if err := w.change(ctx, func(k *stored) error {
+			drop(k)
+			if s.no.Why == Declined {
+				k.Declined = l.Issuer
+			}
+			return nil
+		}); err != nil {
 			return State{}, err
 		}
 		w.say(slog.LevelWarn, "not connected with idp: "+s.no.Reason)
@@ -733,6 +807,9 @@ func (w *worker) knock(ctx context.Context, l line, key *web.Key, known string) 
 		Error     string   `json:"error"`
 		ClientID  string   `json:"client_id"`
 		Redirects []string `json:"redirect_uris"`
+		Code      string   `json:"code"`
+		Link      string   `json:"link"`
+		Interval  int      `json:"interval"`
 	}
 	_ = json.Unmarshal(answer.Body, &there) // without words there is still the status
 	switch status := answer.Status; {
@@ -740,6 +817,10 @@ func (w *worker) knock(ctx context.Context, l line, key *web.Key, known string) 
 		return said{later: "idp does not say what this program is called"}
 	case status == http.StatusCreated:
 		return said{clientID: there.ClientID, redirects: there.Redirects, ca: ca}
+	case status == http.StatusAccepted && known != "":
+		return said{later: "idp takes it for a new one"}
+	case status == http.StatusAccepted:
+		return waits(l, there.Code, there.Link, there.Interval)
 	case status == http.StatusBadRequest && there.Error == "invalid_dpop_proof":
 		// The pairing key is still open: nothing is lost by trying again.
 		return said{later: web.Refused(answer) + "; is the clock of this machine right?"}
@@ -747,12 +828,26 @@ func (w *worker) knock(ctx context.Context, l line, key *web.Key, known string) 
 		return no(NotTaken, "what this program says about itself: %s", web.Refused(answer))
 	case status == http.StatusForbidden && there.Error == "other_host":
 		return no(OtherHost, "the pairing key was made for another address than %s", host(w.about.Redirect))
+	case status == http.StatusForbidden && there.Error == "access_denied" && l.Key == "":
+		return said{no: declined()}
 	case (status == http.StatusUnauthorized || status == http.StatusForbidden) && l.Key == "":
 		return no(Refused, "idp takes no program without a pairing key")
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return no(Refused, "the pairing key was used before, is too old, or was withdrawn")
 	}
 	return said{later: web.Refused(answer)}
+}
+
+// waits reads for what an administrator has to be asked. The page of the program
+// shows it, so nothing else than a code and an address at idp gets there.
+func waits(l line, code, link string, interval int) said {
+	letter := func(r rune) bool { return r == '-' || r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' }
+	other := strings.ContainsFunc(code, func(r rune) bool { return !letter(r) })
+	if code == "" || len(code) > 20 || other || !strings.HasPrefix(link, l.Issuer+"/") || web.Clean(link) != link {
+		return said{later: "idp says that it waits, but not for what"}
+	}
+	every := time.Duration(min(max(interval, 1), 60)) * time.Second
+	return said{waits: &State{Status: Asking, Code: code, Link: link}, every: every}
 }
 
 // words are what the program says about itself (RFC 7591).

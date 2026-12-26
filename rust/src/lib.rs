@@ -47,7 +47,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-pub use idp::{About, Accounts, Idp, KeyStore, State, Trouble, Why};
+pub use idp::{About, Accounts, Idp, KeyStore, State, Trouble, Why, usable};
 pub use provider::Provider;
 
 /// Where the provider is and who the service is there.

@@ -10,3 +10,5 @@ func Later(p *Provider) func(time.Duration) {
 		p.now = func() time.Time { return before().Add(d) }
 	}
 }
+
+var Pace = pace

@@ -62,6 +62,10 @@ func (p *Provider) Format(f fmt.State, _ rune) {
 	_, _ = fmt.Fprintf(f, "Provider(%s)", p.issuer)
 }
 
+// Issuer is the provider's own name for itself, an address. What an account is
+// linked with belongs to it.
+func (p *Provider) Issuer() string { return p.issuer }
+
 // about is what the provider says about itself (OpenID Connect Discovery 1.0).
 type about struct {
 	Issuer      string   `json:"issuer"`

@@ -79,6 +79,8 @@ type Switches struct {
 	RegisterSays *Says `json:"register_says"`
 	// AnswerLost registers it, and the answer gets lost.
 	AnswerLost bool `json:"answer_lost"`
+	// MayAsk lets a program without a pairing key wait for [Provider.Approve].
+	MayAsk bool `json:"may_ask"`
 }
 
 // Sign says who signs the ID token.

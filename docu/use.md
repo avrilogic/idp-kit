@@ -78,14 +78,17 @@ sequenceDiagram
 3. `provider()` for each request. None: do not show the button, or say that idp is not connected.
 4. `connect(line)` for a page on which an administrator pastes a line. **Ask for the password again before:** whoever names the idp decides who people are.
    Show `state()` there.
+   `usable(address)` / `Usable` says beforehand whether idp can send people back to the program's own address.
 5. The guard: `Guard::with` / `guard.With` instead of `start`. It waits for the connection and follows it.
 
 | State | What to say |
 |---|---|
 | `Off` | not connected; here is where a line goes |
 | `Connecting` | it is being tried; below it, for administrators, what hinders it |
+| `Asking` | [it waits](#asking-without-a-pairing-key): the code, and the link to where an administrator of idp types it. For administrators of the program only |
 | `Connected` | connected, under this name |
 | `Trouble` `refused` | this line was used before or is too old: make a new one at idp |
+| `declined` | an administrator of idp said no. Whoever pastes the line again asks again |
 | `other_host` | the line was made for another address |
 | `not_idp` | somebody else answers there: compare the line, then the network |
 | `settings` | idp does not take what the program says about itself: a matter for its developers |
@@ -94,8 +97,31 @@ sequenceDiagram
 
 - After the first time the line does not matter any more. It may stay in the environment; one with a **new** pairing key connects anew, with a new key.
 - A copy of the database at another address does not sign anybody in and sends no manifest, until somebody says what it is.
-- A line without a pairing key is for everybody and no secret. It tells a connected program that idp's internal address or its CA is another one.
+- A line without a pairing key is no secret. It tells a connected program that idp's internal address or its CA is another one; one that is not connected
+  [asks](#asking-without-a-pairing-key) with it.
 - The log says `connected with …`, `not connected with idp yet: …` (it goes on trying) or `not connected with idp: …` (somebody has to do something).
+
+### Asking without a pairing key
+
+The line without `key=` is the same for every program and no secret, so whoever deploys a program, a script or an agent, never holds one. The program then **asks**, and a person says yes:
+
+```mermaid
+sequenceDiagram
+    participant P as Program with the kit
+    participant I as idp, internal address
+    participant A as Administrator
+    P->>I: public key, own addresses
+    I-->>P: 202: wait. Code WDJB-MJHT, link
+    P-->>A: code and link, on its page and in its log
+    A->>I: opens the link, reads who asks, says yes
+    P->>I: the same again, every few seconds
+    I-->>P: 201: this is what you are called
+```
+
+- `Asking` holds `code` and `link`. idp shows that somebody asks; only the code says which program it is. That is why the program shows it to its own administrators and to nobody else.
+- The program asks every 5 s, and once a minute after ten minutes. Started again it goes on with the same key and the same code.
+- After a no it does not ask again by itself, not even after a restart; an administrator of the program pastes the line once more.
+- idp may be set so that programs cannot ask. Then the answer is `refused`, as without this.
 
 ## What somebody may do
 
@@ -186,4 +212,5 @@ sequenceDiagram
 Both packages bring a provider for tests, a real server that misbehaves on request: `oidctest` in Go, the feature `testing` in Rust.
 Whoever comes is signed in at once, as `sub-1`, `ada@example.org`, as strongly as was asked for, unless the switches say otherwise. It takes every manifest and gives the roles that the test
 gives (`give("sub-1", ["editor"])`); on request it sends old rights, strange ones, another program's, or none. `line()` gives a line with a new pairing key;
-`forget`, `move_program` and the switches `register_says` and `answer_lost` are for what comes later.
+`forget`, `move_program` and the switches `register_says` and `answer_lost` are for what comes later. With the switch `may_ask` a program without a pairing key waits
+until `approve` or `decline`.

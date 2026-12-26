@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use idp_kit::guard::{Account, Guard, Mode, Now, Store, StoreError};
-use idp_kit::testing::{CLIENT_ID, Switches, TestProvider};
+use idp_kit::testing::{CLIENT_ID, CODE, Switches, TestProvider};
 use idp_kit::{About, Accounts, Idp, KeyStore, Kind, Log, State, Trouble, Why, Wish};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -151,6 +151,7 @@ async fn cases() {
         let (want, reason) = match idp.connect(&line).await.unwrap() {
             State::Connected(id) => ("connected", id),
             State::Connecting(why) => ("connecting", why.unwrap()),
+            State::Asking { code, .. } => ("asking", code),
             State::Trouble(Trouble { why, reason }) => (why.as_str(), reason),
             other => panic!("{}: {other:?}", case.name),
         };
@@ -161,8 +162,9 @@ async fn cases() {
             case.name
         );
         // Only what may still work is tried again.
-        let kept = store.last().contains("idpp_");
-        assert_eq!(kept, want == "connecting", "{}", case.name);
+        let kept = store.last().contains("\"next\"");
+        let goes_on = matches!(want, "connecting" | "asking");
+        assert_eq!(kept, goes_on, "{}", case.name);
     }
 }
 
@@ -219,6 +221,56 @@ async fn one_line_and_nothing_else() {
     let text = store.last();
     let again = idp.connect(&line).await.unwrap();
     assert_eq!((again, store.last()), (idp.state(), text));
+}
+
+#[tokio::test]
+async fn asking_without_a_pairing_key() {
+    let there = TestProvider::start().await;
+    there.set(Switches {
+        may_ask: true,
+        ..Switches::default()
+    });
+    let mut line = there.line();
+    line.truncate(line.find('#').unwrap() + 1);
+    let store = Memory::default();
+    let idp = open(Some(&line), &store).await;
+    let asks = |s: &State| matches!(s, State::Asking { .. });
+    let declined = |s: &State| matches!(s, State::Trouble(t) if t.why == Why::Declined);
+    let State::Asking { code, link } = until(&idp, asks).await else {
+        unreachable!()
+    };
+    assert_eq!(code, CODE);
+    assert!(link.ends_with("/admin/connect?code=WDJB-MJHT"), "{link}");
+    assert!(idp.provider().is_none());
+
+    // Started again, or pasted once more: it is the same program that asks.
+    let key = || there.registration().unwrap()["jwks"].clone();
+    let first = key();
+    drop(idp);
+    let idp = open(Some(&line), &store).await;
+    until(&idp, asks).await;
+    assert!(asks(&idp.connect(&line).await.unwrap()));
+    assert_eq!(key(), first);
+
+    // After a no it does not ask by itself, not even when it is started again.
+    there.decline();
+    until(&idp, declined).await;
+    drop(idp);
+    let before = there.asked(REGISTER);
+    let idp = open(Some(&line), &store).await;
+    assert!(declined(&idp.state()), "{idp:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(there.asked(REGISTER), before);
+
+    // Somebody pastes the line and so begins anew.
+    assert!(asks(&idp.connect(&line).await.unwrap()));
+    assert_ne!(key(), first);
+    there.approve();
+    connected(&idp).await;
+    sign_in(&there, &idp).await;
+    let text = store.last();
+    assert!(!text.contains("declined") && !text.contains("\"next\""));
+    assert!(line.starts_with(idp.provider().unwrap().issuer()));
 }
 
 #[tokio::test]

@@ -18,6 +18,9 @@ import (
 
 const registerPath = "/oauth/register"
 
+// Code is the one of a program that asks to be connected.
+const Code = "WDJB-MJHT"
+
 // program is the one that registered itself.
 type program struct {
 	// open holds the pairing keys that nobody used yet.
@@ -28,6 +31,9 @@ type program struct {
 	seen map[string]bool
 	said map[string]any
 	ca   string
+	// asks is the key of a program that waits, with a no if there was one.
+	asks   *jose.JSONWebKey
+	denied bool
 }
 
 func newProgram() program { return program{open: map[string]bool{}, seen: map[string]bool{}} }
@@ -47,6 +53,21 @@ func (p *Provider) SetCA(pem string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.program.ca = pem
+}
+
+// Approve connects the program that asks, as an administrator with the code does.
+func (p *Provider) Approve() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.program.key, p.program.asks = p.program.asks, nil
+	p.program.redirects, _ = p.program.said["redirect_uris"].([]any)
+}
+
+// Decline says no to the program that asks.
+func (p *Provider) Decline() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.program.denied = true
 }
 
 // Forget does not know the program any more that connected itself.
@@ -149,6 +170,9 @@ func (p *Provider) registered(r *http.Request) (int, map[string]any) {
 	}
 	if !same(p.program.key, key) {
 		pairing, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if pairing == "" && p.switches.MayAsk && all["client_id"] == nil {
+			return p.waits(all, key)
+		}
 		if !p.program.open[pairing] || all["client_id"] != nil {
 			return http.StatusUnauthorized, map[string]any{"error": "invalid_token"}
 		}
@@ -158,6 +182,17 @@ func (p *Provider) registered(r *http.Request) (int, map[string]any) {
 	}
 	p.program.said = all
 	return http.StatusCreated, map[string]any{"client_id": ClientID, "redirect_uris": p.program.redirects}
+}
+
+func (p *Provider) waits(said map[string]any, key *jose.JSONWebKey) (int, map[string]any) {
+	if !same(p.program.asks, key) {
+		p.program.asks, p.program.denied = key, false
+	}
+	p.program.said = said
+	if p.program.denied {
+		return http.StatusForbidden, map[string]any{"error": "access_denied"}
+	}
+	return http.StatusAccepted, map[string]any{"code": Code, "link": p.issuer + "/admin/connect?code=" + Code, "interval": 1}
 }
 
 func same(a, b *jose.JSONWebKey) bool {
