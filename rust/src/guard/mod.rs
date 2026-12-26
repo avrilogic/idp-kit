@@ -52,7 +52,7 @@ use tokio::sync::Notify;
 pub use crate::rights::{Answer, Key, Needed, Now, Thing};
 pub use crate::{Line, Log};
 pub use link::{Store, StoreError};
-pub use manifest::Manifest;
+pub use manifest::{Manifest, Role};
 
 use crate::rights::{At, Bundle, By, Grant, Reason, Rights, Who};
 use crate::web::{clean, clock};
@@ -136,6 +136,9 @@ pub struct Account<'a> {
     pub also: &'a [&'a str],
     /// It asks by a key or an agent.
     pub key: Option<Key<'a>>,
+    /// The role that they chose to use alone, out of [`Guard::roles`]. Keep it
+    /// with the session and leave it out for keys. It only takes away.
+    pub chosen: Option<&'a str>,
 }
 
 /// Where the rights of idp stand.
@@ -296,6 +299,26 @@ impl Guard {
         decision
     }
 
+    /// Of which roles this account can choose one to use alone, the widest first:
+    /// its own, and those that lie in one of them. With fewer than two there is
+    /// nothing to switch.
+    ///
+    /// Roles that an administrator made at idp are not among them: idp does not
+    /// tell their names. As long as nothing is chosen they count like all others.
+    #[must_use]
+    pub fn roles(&self, who: &Account<'_>) -> Vec<Role> {
+        let bundle = self.bundle();
+        let names = match (self.inner.mode, who.sub) {
+            (Mode::Idp, Some(sub)) => match &bundle {
+                Some(bundle) => bundle.rights.choices(sub, clock()),
+                None => vec![],
+            },
+            _ => self.manifest().rights().choices_of(who.roles),
+        };
+        let known = names.iter().filter_map(|name| self.manifest().role(name));
+        known.cloned().collect()
+    }
+
     /// The rights that idp gave, for its other questions: who may do something,
     /// and to which things. They may be old: [`Standing::heard`].
     #[must_use]
@@ -389,10 +412,18 @@ impl Inner {
             .into_iter()
             .collect();
         let only = BTreeSet::from([ask.action.to_owned()]);
+        // Whether one role lies in another depends on all that is in them.
+        let content = |role: &str| match who.chosen {
+            Some(_) => all.roles.get(role).cloned().unwrap_or_default(),
+            None => only.clone(),
+        };
+        if let Some(chosen) = who.chosen {
+            rights.roles.insert(chosen.to_owned(), content(chosen));
+        }
         let mut given = vec![];
         for role in who.roles.iter().filter(|r| contains(r)) {
             given.push(Grant::new(*role, *role));
-            rights.roles.insert((*role).to_owned(), only.clone());
+            rights.roles.insert((*role).to_owned(), content(role));
         }
         if who.also.contains(&ask.action) {
             given.push(Grant::new("also", "also:"));
@@ -400,12 +431,13 @@ impl Inner {
         }
         for role in all.everyone.iter().filter(|r| contains(r)) {
             rights.everyone.insert(role.clone());
-            rights.roles.insert(role.clone(), only.clone());
+            rights.roles.insert(role.clone(), content(role));
         }
         rights.people.insert(String::new(), given);
         let one = Who {
             sub: "",
             key: who.key,
+            chosen: who.chosen,
         };
         let answer = rights.check(&one, ask.action, ask.thing, &ask.now);
         self.decision(ask, answer, None)
@@ -423,6 +455,7 @@ impl Inner {
         let who = Who {
             sub,
             key: ask.who.key,
+            chosen: ask.who.chosen,
         };
         let now = Now {
             heard: age(heard, ask.now.time),
@@ -442,6 +475,7 @@ impl Inner {
             answer,
             person: ask.who.id.to_owned(),
             by_key: ask.who.key.is_some(),
+            chosen: ask.who.chosen.map(str::to_owned),
             action: ask.action.to_owned(),
             thing: thing.collect::<Vec<_>>().join("/"),
             title: self.manifest.title(ask.action).unwrap_or_default().into(),
@@ -481,6 +515,7 @@ pub struct Decision {
     pub answer: Answer,
     person: String,
     by_key: bool,
+    chosen: Option<String>,
     action: String,
     thing: String,
     title: String,
@@ -510,6 +545,7 @@ impl Decision {
                 Reason::Away => Code::Away,
                 Reason::PersonOnly | Reason::Proof => Code::InPerson,
                 Reason::Key => Code::Key,
+                Reason::OtherRole => Code::OtherRole,
                 Reason::Unknown
                 | Reason::Mistake
                 | Reason::NotLetIn
@@ -543,6 +579,9 @@ impl Decision {
         if self.by_key {
             text += " by=key";
         }
+        if let Some(chosen) = &self.chosen {
+            text += &format!(" as={}", clean(chosen));
+        }
         text += &format!(" answer={}", said(&self.answer));
         if let Some(at) = self.at {
             text += &format!(" rights={at}");
@@ -566,6 +605,7 @@ fn said(answer: &Answer) -> String {
             Reason::PersonOnly => "no:person_only".into(),
             Reason::Key => "no:key".into(),
             Reason::Missing => "no:missing".into(),
+            Reason::OtherRole => "no:other_role".into(),
             Reason::Rule(id) => format!("no:rule:{}", clean(id)),
             Reason::Proof => "no:proof".into(),
         },
@@ -596,6 +636,8 @@ pub enum Code {
     InPerson,
     /// The key was not made for it.
     Key,
+    /// Another role of theirs has it, not the one that they chose.
+    OtherRole,
     /// Once they have signed in again.
     Again,
     /// Once they have signed in again with a second factor.
@@ -618,6 +660,10 @@ impl fmt::Display for Refusal {
             }
             Code::InPerson => write!(f, "No key and no agent can do {what}, only a person.")?,
             Code::Key => write!(f, "This key was not made for {what}.")?,
+            Code::OtherRole if self.action.is_empty() => {
+                f.write_str("This belongs to another of your roles.")?;
+            }
+            Code::OtherRole => write!(f, "This needs {what}, from another of your roles.")?,
             Code::Again => write!(f, "Sign in again for {what}.")?,
             Code::SecondFactor => write!(f, "Sign in again with a second factor for {what}.")?,
             Code::Passkey => write!(f, "Sign in again with a passkey for {what}.")?,

@@ -158,6 +158,24 @@ To connect a program:
 - The person never reads that a rule or a network was the reason. It looks like a role that is missing.
 - `things` in a manifest are understood here already; idp takes them later.
 
+### One role at a time
+
+Whoever has several roles, or one that contains others, can use one of them alone: a developer sees the program as a viewer sees it, somebody with two duties sees
+only what belongs to the one they are doing.
+
+1. `guard.roles` / `guard.Roles` says which roles an account can choose, with their titles: its own, and those that lie wholly in one of them. With fewer than two there
+   is no entry in the menu.
+2. The program keeps the name of the chosen one **with the session**, not with the account: the next browser is not surprised, and two of them show two roles side by side.
+   Before it does, it looks whether the role is among those that can be chosen.
+3. It passes it in the account, `chosen`, with each question of that session. Then the guard answers as if it were the only role they were given. Rules and proofs
+   hold as always, and what everyone has stays.
+4. As long as one is chosen, a line on every page says so, with the way back to all roles. The code `other_role` in a refusal says that another role of theirs has the action.
+
+- It only takes away. A role that they do not have (any more) gives nothing.
+- A key has its own list of actions and no `chosen`. Whoever makes a key with a chosen role can give it no more than that role has: ask `check` with it, as for everything.
+- It protects nothing: whoever has the session can switch back. So going back must always be possible, whatever the chosen role contains.
+- Roles that an administrator made at idp are not in the list, because idp does not tell their names. Without a choice they count like all others.
+
 ### Where somebody is, and how they signed in
 
 Rules at idp can ask for it: *only from Home, or with a passkey*. The program says it with each question, in `now`. What it does not say is not met, so nobody

@@ -181,6 +181,9 @@ pub fn question(c: &mut Chance, about: &Value) -> Value {
         1 => q["key"] = json!(c.some(&ACTIONS, 70)),
         _ => {}
     }
+    if c.now_and_then(25) {
+        q["chosen"] = json!(c.one(&ROLES));
+    }
     let mut now = json!({
         "time": TIME, "heard": c.one(&[0, 5, 5, 5, 5, 5, 5, 900, 901, 86400, 86401, -1]),
     });

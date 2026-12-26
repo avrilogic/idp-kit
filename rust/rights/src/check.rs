@@ -44,6 +44,7 @@ pub struct Grants<'a> {
     rights: &'a Rights,
     action: &'a str,
     time: i64,
+    chosen: Option<&'a str>,
     given: std::slice::Iter<'a, Grant>,
     everyone: std::collections::btree_set::Iter<'a, String>,
 }
@@ -56,8 +57,13 @@ impl<'a> Iterator for Grants<'a> {
             let role = self.rights.roles.get(role);
             role.is_some_and(|actions| actions.contains(self.action))
         };
+        // With a choice, a grant counts as far as that role lies in it.
+        let gives = |role: &str| match self.chosen {
+            None => contains(role),
+            Some(chosen) => contains(chosen) && self.rights.lies_in(chosen, role),
+        };
         for g in self.given.by_ref() {
-            if g.until.is_none_or(|end| self.time < end) && contains(&g.role) {
+            if g.holds(self.time) && gives(&g.role) {
                 return Some((By::Grant(g.id.clone()), g.on.as_ref()));
             }
         }
@@ -93,12 +99,19 @@ impl Rights {
             return Answer::No(reason);
         }
         let fits = |on: Option<&Thing>| on.is_none_or(|on| thing.contains(on));
-        let by = self
-            .grants(who.sub, action, now.time)
-            .find_map(|(by, on)| fits(on).then_some(by));
+        let has = |chosen| {
+            let mut all = self.given(who.sub, chosen, action, now.time);
+            all.find_map(|(by, on)| fits(on).then_some(by))
+        };
+        let by = has(who.chosen);
         tell(Step::Has(by.clone()));
         let Some(by) = by else {
-            return Answer::No(Reason::Missing);
+            let other = who.chosen.is_some() && has(None).is_some();
+            return Answer::No(if other {
+                Reason::OtherRole
+            } else {
+                Reason::Missing
+            });
         };
         self.after(who, action, now, tell)
             .unwrap_or(Answer::Yes(by))
@@ -116,7 +129,7 @@ impl Rights {
         let whole = self.actions.get(action).is_some_and(|a| a.on.is_empty());
         let mut these = BTreeSet::new();
         let mut all = false;
-        for (_, on) in self.grants(who.sub, action, now.time) {
+        for (_, on) in self.given(who.sub, who.chosen, action, now.time) {
             match on {
                 None => all = true,
                 Some(_) if whole => {}
@@ -126,7 +139,13 @@ impl Rights {
             }
         }
         if !all && these.is_empty() {
-            return Err(Answer::No(Reason::Missing));
+            let mut every = self.grants(who.sub, action, now.time);
+            let other = every.any(|(_, on)| on.is_none() || !whole);
+            return Err(Answer::No(if who.chosen.is_some() && other {
+                Reason::OtherRole
+            } else {
+                Reason::Missing
+            }));
         }
         match self.after(who, action, now, &mut |_| ()) {
             Some(answer) => Err(answer),
@@ -160,6 +179,49 @@ impl Rights {
     /// given to them comes first.
     #[must_use]
     pub fn grants<'a>(&'a self, sub: &str, action: &'a str, time: i64) -> Grants<'a> {
+        self.given(sub, None, action, time)
+    }
+
+    /// Of which roles somebody can choose one to use alone, the widest first:
+    /// their own, and those that lie in one of them. What everyone has counts with
+    /// each of them, and is no choice for whoever has nothing else.
+    #[must_use]
+    pub fn choices(&self, sub: &str, time: i64) -> Vec<&str> {
+        let given = self.people.get(sub).into_iter().flatten();
+        let given = given.filter(|g| g.holds(time)).map(|g| g.role.as_str());
+        self.choices_of(&given.collect::<Vec<_>>())
+    }
+
+    /// The same for somebody who has these roles.
+    #[must_use]
+    pub fn choices_of(&self, given: &[&str]) -> Vec<&str> {
+        let roles = self.roles.iter();
+        let mut all: Vec<_> = roles
+            // An empty one lies in every other: that is no choice.
+            .filter(|(name, actions)| {
+                let own = given.contains(&name.as_str());
+                own || !actions.is_empty() && given.iter().any(|role| self.lies_in(name, role))
+            })
+            .collect();
+        all.sort_by_key(|(_, actions)| std::cmp::Reverse(actions.len()));
+        all.into_iter().map(|(name, _)| name.as_str()).collect()
+    }
+
+    /// Whether this role contains nothing that the other does not.
+    fn lies_in(&self, role: &str, other: &str) -> bool {
+        match (self.roles.get(role), self.roles.get(other)) {
+            (Some(role), Some(other)) => role.is_subset(other),
+            _ => false,
+        }
+    }
+
+    fn given<'a>(
+        &'a self,
+        sub: &str,
+        chosen: Option<&'a str>,
+        action: &'a str,
+        time: i64,
+    ) -> Grants<'a> {
         let given = self.people.get(sub);
         // Whoever is not let in has not even what everyone has.
         static NOBODY: BTreeSet<String> = BTreeSet::new();
@@ -167,6 +229,7 @@ impl Rights {
             rights: self,
             action,
             time,
+            chosen,
             given: given.map(Vec::as_slice).unwrap_or_default().iter(),
             everyone: given.map_or(&NOBODY, |_| &self.everyone).iter(),
         }
@@ -306,6 +369,12 @@ impl Rights {
                         None => lies_in.is_empty(),
                     }
             })
+    }
+}
+
+impl Grant {
+    fn holds(&self, time: i64) -> bool {
+        self.until.is_none_or(|end| time < end)
     }
 }
 

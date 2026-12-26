@@ -89,6 +89,9 @@ type Account struct {
 	Also []string
 	// Key: it asks by a key or an agent.
 	Key *rights.Key
+	// Chosen is the role that they chose to use alone, out of [Guard.Roles]. Keep
+	// it with the session and leave it out for keys. It only takes away.
+	Chosen string
 }
 
 // Standing is where the rights of idp stand.
@@ -202,6 +205,28 @@ func (g *Guard) by(ctx context.Context, ways *web.Ways, store Store) (*Guard, er
 	return g, nil
 }
 
+// Roles says of which roles this account can choose one to use alone, the widest
+// first: its own, and those that lie in one of them. With fewer than two there
+// is nothing to switch.
+//
+// Roles that an administrator made at idp are not among them: idp does not tell
+// their names. As long as nothing is chosen they count like all others.
+func (g *Guard) Roles(who Account) []Role {
+	var names []string
+	if g.mode != Idp || who.Sub == "" {
+		names = g.manifest.rights.ChoicesOf(who.Roles...)
+	} else if bundle := g.Bundle(); bundle != nil {
+		names = bundle.Choices(who.Sub, clock())
+	}
+	known := []Role{}
+	for _, name := range names {
+		if role, ok := g.manifest.Role(name); ok {
+			known = append(known, role)
+		}
+	}
+	return known
+}
+
 // Bundle holds the rights that idp gave, for its other questions: who may do
 // something, and to which things. They may be old: Standing.Heard. Nil: none
 // yet. Not to be changed.
@@ -296,7 +321,7 @@ func (g *Guard) own(a ask) Decision {
 		given = append(given, rights.Grant{ID: "also", Role: "also:"})
 	}
 	r.People = map[string][]rights.Grant{"": given}
-	return g.decision(a, r.Check(rights.Who{Key: a.who.Key}, a.action, a.thing, a.now), nil)
+	return g.decision(a, r.Check(rights.Who{Key: a.who.Key, Chosen: a.who.Chosen}, a.action, a.thing, a.now), nil)
 }
 
 // idp decides by the roles that idp gave.
@@ -308,7 +333,7 @@ func (g *Guard) idp(a ask) Decision {
 		return g.decision(a, rights.Answer{No: rights.Away}, nil)
 	}
 	a.now.Heard = age(heard, a.now.Time)
-	answer := bundle.Check(rights.Who{Sub: a.who.Sub, Key: a.who.Key}, a.action, a.thing, a.now)
+	answer := bundle.Check(rights.Who{Sub: a.who.Sub, Key: a.who.Key, Chosen: a.who.Chosen}, a.action, a.thing, a.now)
 	if answer.No == rights.NotLetIn {
 		select {
 		case g.look <- struct{}{}:
@@ -324,7 +349,7 @@ func (g *Guard) decision(a ask, answer rights.Answer, bundle *rights.Bundle) Dec
 		thing[i] = t.Kind + ":" + t.ID
 	}
 	d := Decision{
-		Answer: answer, person: a.who.ID, byKey: a.who.Key != nil, action: a.action,
+		Answer: answer, person: a.who.ID, byKey: a.who.Key != nil, chosen: a.who.Chosen, action: a.action,
 		thing: strings.Join(thing, "/"), title: g.manifest.Title(a.action),
 	}
 	if bundle != nil {
@@ -348,10 +373,10 @@ type Decision struct {
 	// Answer with its reason. Not for the page.
 	Answer rights.Answer
 
-	person, action, thing, title string
-	byKey                        bool
-	help                         []string
-	at                           *rights.At
+	person, action, thing, title, chosen string
+	byKey                                bool
+	help                                 []string
+	at                                   *rights.At
 }
 
 // Yes says whether it is one. Everything else is none.
@@ -379,6 +404,8 @@ func (d Decision) ForPerson() *Refusal {
 		r.Code = InPerson
 	case rights.NotInKey:
 		r.Code = Key
+	case rights.OtherRole:
+		r.Code = OtherRole
 	}
 	if r.Code == Refused {
 		r.Help = append(r.Help, d.help...)
@@ -395,6 +422,9 @@ func (d Decision) ForLog() string {
 	}
 	if d.byKey {
 		text += " by=key"
+	}
+	if d.chosen != "" {
+		text += " as=" + web.Clean(d.chosen)
 	}
 	text += " answer=" + said(d.Answer)
 	if d.at != nil {
@@ -431,6 +461,8 @@ const (
 	InPerson Code = "in_person"
 	// Key: it was not made for it.
 	Key Code = "key"
+	// OtherRole: another role of theirs has it, not the one that they chose.
+	OtherRole Code = "other_role"
 	// Again: once they have signed in again.
 	Again Code = "again"
 	// SecondFactor: once they have signed in again with one.
@@ -452,6 +484,11 @@ func (r *Refusal) String() string {
 		text = "No key and no agent can do " + what + ", only a person."
 	case Key:
 		text = "This key was not made for " + what + "."
+	case OtherRole:
+		text = "This needs " + what + ", from another of your roles."
+		if r.Action == "" {
+			text = "This belongs to another of your roles."
+		}
 	case Again:
 		text = "Sign in again for " + what + "."
 	case SecondFactor:

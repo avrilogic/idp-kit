@@ -224,13 +224,21 @@ pub struct Who<'a> {
     pub sub: &'a str,
     /// By a key or an agent.
     pub key: Option<Key<'a>>,
+    /// They chose to use this role alone, out of [`Rights::choices`]. It only
+    /// takes away: the answer is as if it were all that they were given. A role
+    /// that they do not have gives nothing.
+    pub chosen: Option<&'a str>,
 }
 
 impl<'a> Who<'a> {
     /// Somebody in person.
     #[must_use]
     pub fn person(sub: &'a str) -> Self {
-        Who { sub, key: None }
+        Who {
+            sub,
+            key: None,
+            chosen: None,
+        }
     }
 
     /// A key of somebody.
@@ -239,6 +247,7 @@ impl<'a> Who<'a> {
         Who {
             sub,
             key: Some(key),
+            chosen: None,
         }
     }
 }
@@ -350,6 +359,8 @@ pub enum Reason {
     Key,
     /// No role of theirs contains it.
     Missing,
+    /// The role that they chose does not contain it, but another of theirs does.
+    OtherRole,
     /// The rule with this id, and signing in again would not help.
     Rule(String),
     /// It asks for a proof that a key cannot give.

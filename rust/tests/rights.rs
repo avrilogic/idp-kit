@@ -2,27 +2,79 @@
 
 mod asked;
 
-use asked::{Asked, File, read};
-use idp_kit::rights::{Answer, Bundle, Reason, Which, Who};
+use asked::{Asked, File, narrowed, read, read_all};
+use idp_kit::rights::{Answer, Bundle, Reason, Rights, Which, Who};
 
 #[test]
 fn cases() {
-    let File { bundle, now, cases } = read("rights");
-    let rights = Bundle::read(bundle.get().as_bytes()).unwrap().rights;
+    let file = read("rights");
+    let (now, cases) = (file.now, &file.cases);
+    let rights = Bundle::read(file.bundle.get().as_bytes()).unwrap().rights;
     let mut wrong = vec![];
-    for case in &cases {
+    for case in cases {
         let got = case.ask(&rights, now).to_string();
         if got != case.is {
             wrong.push(format!("{}: {got}, want {}", case.says, case.is));
         }
     }
+    for c in &file.choices {
+        let got = rights.choices(&c.who, c.time.unwrap_or(now.time));
+        if got != c.are {
+            wrong.push(format!("{}: {got:?}, want {:?}", c.says, c.are));
+        }
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Whoever chose a role gets the answer of somebody who was given that role
+/// wherever they have one that contains it, and nothing else. So a choice never
+/// gives more: over all cases by chance, with each role.
+#[test]
+fn a_choice_is_as_if_it_were_all_they_have() {
+    let (mut asked, mut less) = (0, 0);
+    for File {
+        bundle, now, cases, ..
+    } in &read_all("rights-by-chance")
+    {
+        let rights = Bundle::read(bundle.get().as_bytes()).unwrap().rights;
+        for case in cases {
+            let a = Asked::new(case, *now);
+            let keys: Vec<&str> = a.keys.iter().map(String::as_str).collect();
+            let ask = |rights: &Rights, chosen| {
+                let who = Who {
+                    chosen,
+                    ..a.who(&keys)
+                };
+                rights.check(&who, &case.action, &a.thing, &a.now)
+            };
+            let all = ask(&rights, None);
+            for role in rights.roles.keys() {
+                let only = narrowed(&rights, role);
+                let got = ask(&rights, Some(role));
+                let want = ask(&only, None);
+                asked += 1;
+                match got {
+                    Answer::No(Reason::OtherRole) => {
+                        assert_eq!(want, Answer::No(Reason::Missing), "{}", case.says);
+                        let had = !matches!(all, Answer::No(Reason::Missing));
+                        assert!(had, "{}", case.says);
+                        less += 1;
+                    }
+                    got => assert_eq!(got, want, "{} as {role}", case.says),
+                }
+                assert!(!want.is_yes() || all.is_yes(), "{} as {role}", case.says);
+            }
+        }
+    }
+    assert!(asked > 1000 && less > 100, "{less} of {asked}");
 }
 
 /// `who` and `which` say what `check` says, by counting.
 #[test]
 fn the_other_questions_agree() {
-    let File { bundle, now, cases } = read("rights");
+    let File {
+        bundle, now, cases, ..
+    } = read("rights");
     let rights = Bundle::read(bundle.get().as_bytes()).unwrap().rights;
     for case in &cases {
         let asked = Asked::new(case, now);

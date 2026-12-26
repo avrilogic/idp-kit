@@ -10,6 +10,7 @@
 package rights
 
 import (
+	"cmp"
 	"errors"
 	"net/netip"
 	"slices"
@@ -147,6 +148,10 @@ type Who struct {
 	Sub string
 	// Key: by a key or an agent, made for these actions at most, or for All.
 	Key *Key
+	// Chosen: they chose to use this role alone, out of [Rights.Choices]. It only
+	// takes away: the answer is as if it were all that they were given. A role
+	// that they do not have gives nothing. Empty: none is chosen.
+	Chosen string
 }
 
 // Key is what a key was made for.
@@ -188,6 +193,9 @@ const (
 	NotInKey Reason = "key"
 	// Missing: no role of theirs contains it.
 	Missing Reason = "missing"
+	// OtherRole: the role that they chose does not contain it, but another of
+	// theirs does.
+	OtherRole Reason = "other_role"
 	// ByRule: a rule, and signing in again would not help.
 	ByRule Reason = "rule"
 	// NoProof: it asks for a proof that a key cannot give.
@@ -243,15 +251,12 @@ func (r *Rights) Check(who Who, action string, thing []Thing, now Now) Answer {
 	if no := r.person(who, action); no != "" {
 		return Answer{No: no}
 	}
-	by, found := "", false
-	r.grants(who.Sub, action, now.Time, func(id string, on *Thing) bool {
-		if on == nil || slices.Contains(thing, *on) {
-			by, found = id, true
-		}
-		return !found
-	})
+	by, found := r.has(who, action, thing, now.Time)
 	if !found {
-		return Answer{No: Missing}
+		return Answer{No: r.lacks(who, func(all Who) bool {
+			_, has := r.has(all, action, thing, now.Time)
+			return has
+		})}
 	}
 	if stands := r.after(who, action, now); stands != (Answer{}) {
 		return stands
@@ -270,7 +275,7 @@ func (r *Rights) Which(who Who, action string, now Now) (all bool, these []Thing
 		return false, nil, Answer{No: no}
 	}
 	whole := len(r.Actions[action].On) == 0
-	r.grants(who.Sub, action, now.Time, func(_ string, on *Thing) bool {
+	r.grants(who, action, now.Time, func(_ string, on *Thing) bool {
 		if on == nil {
 			all = true
 		} else if !whole && !slices.Contains(these, *on) {
@@ -279,7 +284,13 @@ func (r *Rights) Which(who Who, action string, now Now) (all bool, these []Thing
 		return true
 	})
 	if !all && len(these) == 0 {
-		return false, nil, Answer{No: Missing}
+		return false, nil, Answer{No: r.lacks(who, func(all Who) (has bool) {
+			r.grants(all, action, now.Time, func(_ string, on *Thing) bool {
+				has = on == nil || !whole
+				return !has
+			})
+			return has
+		})}
 	}
 	if stands := r.after(who, action, now); stands != (Answer{}) {
 		return false, nil, stands
@@ -309,6 +320,74 @@ func (r *Rights) Who(action string, thing []Thing, time int64) []string {
 	}
 	slices.Sort(may)
 	return may
+}
+
+// Choices answers: of which roles can they choose one to use alone, the widest
+// first? Their own, and those that lie in one of them. What everyone has counts
+// with each of them, and is no choice for whoever has nothing else.
+func (r *Rights) Choices(sub string, time int64) []string {
+	var given []string
+	for _, g := range r.People[sub] {
+		if g.holds(time) {
+			given = append(given, g.Role)
+		}
+	}
+	return r.ChoicesOf(given...)
+}
+
+// ChoicesOf answers the same for somebody who has these roles.
+func (r *Rights) ChoicesOf(given ...string) []string {
+	var all []string
+	for name, actions := range r.Roles {
+		// An empty one lies in every other: that is no choice.
+		if slices.Contains(given, name) || len(actions) > 0 && slices.ContainsFunc(given, func(role string) bool {
+			return r.liesIn(name, role)
+		}) {
+			all = append(all, name)
+		}
+	}
+	slices.SortFunc(all, func(a, b string) int {
+		return cmp.Or(len(r.Roles[b])-len(r.Roles[a]), cmp.Compare(a, b))
+	})
+	return all
+}
+
+// liesIn says whether this role contains nothing that the other does not.
+func (r *Rights) liesIn(role, other string) bool {
+	inner, known := r.Roles[role]
+	outer, there := r.Roles[other]
+	if !known || !there {
+		return false
+	}
+	for action := range inner {
+		if !outer[action] {
+			return false
+		}
+	}
+	return true
+}
+
+// has says by what somebody has this action for this thing.
+func (r *Rights) has(who Who, action string, thing []Thing, time int64) (by string, found bool) {
+	r.grants(who, action, time, func(id string, on *Thing) bool {
+		if on == nil || slices.Contains(thing, *on) {
+			by, found = id, true
+		}
+		return !found
+	})
+	return by, found
+}
+
+// lacks says why somebody does not have it: maybe only for what they chose.
+func (r *Rights) lacks(who Who, has func(Who) bool) Reason {
+	if who.Chosen == "" {
+		return Missing
+	}
+	who.Chosen = ""
+	if has(who) {
+		return OtherRole
+	}
+	return Missing
 }
 
 // before has to be in order before anybody looks at the person.
@@ -347,14 +426,21 @@ func (r *Rights) person(who Who, action string) Reason {
 
 // grants tells everything that gives somebody this action, and for which thing,
 // until tell returns false. What was given to them comes first.
-func (r *Rights) grants(sub, action string, time int64, tell func(id string, on *Thing) bool) {
-	given, in := r.People[sub]
+func (r *Rights) grants(who Who, action string, time int64, tell func(id string, on *Thing) bool) {
+	given, in := r.People[who.Sub]
 	if !in {
 		// Whoever is not let in has not even what everyone has.
 		return
 	}
+	// With a choice, a grant counts as far as that role lies in it.
+	gives := func(role string) bool {
+		if who.Chosen == "" {
+			return r.Roles[role][action]
+		}
+		return r.Roles[who.Chosen][action] && r.liesIn(who.Chosen, role)
+	}
 	for _, g := range given {
-		if (g.Until == nil || time < *g.Until) && r.Roles[g.Role][action] && !tell(g.ID, g.On) {
+		if g.holds(time) && gives(g.Role) && !tell(g.ID, g.On) {
 			return
 		}
 	}
@@ -364,6 +450,8 @@ func (r *Rights) grants(sub, action string, time int64, tell func(id string, on 
 		}
 	}
 }
+
+func (g Grant) holds(time int64) bool { return g.Until == nil || time < *g.Until }
 
 // after is what can still stand in the way of somebody who has the role. The
 // empty answer: nothing.

@@ -175,6 +175,32 @@
     {"says": "a thing without a name", "who": "ada", "action": "notebook.read", "thing": ["notebook:"], "is": "no:mistake"},
     {"says": "a retired action is still in a role, and nobody can do it", "who": "ada", "action": "page.fax", "is": "no:unknown"},
     {"says": "an own role", "who": "finn", "action": "everything.export", "now": {"with": "passkey"}, "is": "yes:g4"},
-    {"says": "a role that is no more", "who": "gus", "action": "page.edit", "thing": ["notebook:42"], "is": "no:missing"}
+    {"says": "a role that is no more", "who": "gus", "action": "page.edit", "thing": ["notebook:42"], "is": "no:missing"},
+    {"says": "a role chosen alone gives what it names", "who": "ada", "chosen": "admin", "action": "page.edit", "thing": ["notebook:42"], "is": "yes:g1"},
+    {"says": "also one that lies in theirs", "who": "ada", "chosen": "editor", "action": "page.edit", "thing": ["notebook:42"], "is": "yes:g1"},
+    {"says": "and nothing besides, though another role of theirs has it", "who": "ada", "chosen": "editor", "action": "notebook.delete", "thing": ["notebook:42"], "is": "no:other_role"},
+    {"says": "that comes before rules and proofs", "who": "ada", "chosen": "reader", "action": "people.manage", "is": "no:other_role"},
+    {"says": "a rule holds for the chosen role as well", "who": "ada", "chosen": "admin", "action": "people.manage", "is": "needs:passkey:r1"},
+    {"says": "what everyone has stays", "who": "ada", "chosen": "own:night_shift", "action": "notebook.read", "thing": ["notebook:42"], "is": "yes:g1"},
+    {"says": "and is enough where theirs does not reach", "who": "cleo", "chosen": "editor", "action": "notebook.read", "thing": ["notebook:43"], "is": "yes:reader"},
+    {"says": "a grant on one thing is not wider for being chosen", "who": "cleo", "chosen": "editor", "action": "page.edit", "thing": ["notebook:43"], "is": "no:missing"},
+    {"says": "nor narrower", "who": "cleo", "chosen": "editor", "action": "page.edit", "thing": ["notebook:42"], "is": "yes:g3"},
+    {"says": "a role that they do not have gives nothing", "who": "dan", "chosen": "admin", "action": "page.edit", "thing": ["notebook:42"], "is": "no:missing"},
+    {"says": "not even what their own would give", "who": "bob", "chosen": "admin", "action": "page.edit", "thing": ["notebook:42"], "is": "no:other_role"},
+    {"says": "nor does one that is not there", "who": "bob", "chosen": "poet", "action": "page.edit", "thing": ["notebook:42"], "is": "no:other_role"},
+    {"says": "a role that has ended", "who": "bob", "chosen": "editor", "action": "page.edit", "thing": ["notebook:42"], "now": {"time": 1814313600}, "is": "no:missing"},
+    {"says": "an own role can be chosen", "who": "finn", "chosen": "own:night_shift", "action": "everything.export", "now": {"with": "passkey"}, "is": "yes:g4"},
+    {"says": "a key and a choice: both take away", "who": "ada", "key": "all", "chosen": "reader", "action": "page.edit", "thing": ["notebook:42"], "now": {"from": "192.168.10.4"}, "is": "no:other_role"},
+    {"says": "whoever is not let in has nothing to choose", "who": "eve", "chosen": "reader", "action": "notebook.read", "thing": ["notebook:42"], "is": "no:not_let_in"}
+  ],
+  "choices": [
+    {"says": "their own, and what lies in it, the widest first", "who": "ada", "are": ["admin", "editor", "own:night_shift", "reader"]},
+    {"says": "not what only touches it", "who": "bob", "are": ["editor", "reader"]},
+    {"says": "nothing after the end", "who": "bob", "time": 1814313600, "are": []},
+    {"says": "also a role on one thing", "who": "cleo", "are": ["editor", "reader"]},
+    {"says": "what everyone has is no choice", "who": "dan", "are": []},
+    {"says": "an own role", "who": "finn", "are": ["own:night_shift", "reader"]},
+    {"says": "a role that is no more", "who": "gus", "are": []},
+    {"says": "somebody who is not let in", "who": "eve", "are": []}
   ]
 }

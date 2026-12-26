@@ -12,6 +12,18 @@ pub struct File {
     pub bundle: Box<RawValue>,
     pub now: Times,
     pub cases: Vec<Case>,
+    #[serde(default)]
+    pub choices: Vec<Choices>,
+}
+
+/// Of which roles somebody can choose one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choices {
+    pub says: String,
+    pub who: String,
+    pub time: Option<i64>,
+    pub are: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -20,6 +32,7 @@ pub struct Case {
     pub says: String,
     pub who: String,
     pub key: Option<Made>,
+    pub chosen: Option<String>,
     pub action: String,
     #[serde(default)]
     pub thing: Vec<String>,
@@ -114,13 +127,17 @@ impl<'a> Asked<'a> {
     }
 
     pub fn who<'b>(&'b self, keys: &'b [&'b str]) -> Who<'b> {
-        match &self.case.key {
+        let who = match &self.case.key {
             None => Who::person(&self.case.who),
             Some(Made::Only(_)) => Who::key(&self.case.who, Key::Only(keys)),
             Some(Made::All(all)) => {
                 assert_eq!(all, "all");
                 Who::key(&self.case.who, Key::All)
             }
+        };
+        Who {
+            chosen: self.case.chosen.as_deref(),
+            ..who
         }
     }
 }
@@ -131,6 +148,19 @@ impl Case {
         let keys: Vec<&str> = asked.keys.iter().map(String::as_str).collect();
         Said(rights.check(&asked.who(&keys), &self.action, &asked.thing, &asked.now))
     }
+}
+
+/// The same rights, but that everybody was given only this role: wherever they
+/// have one that contains it. To ask in another way what a choice means.
+pub fn narrowed(rights: &Rights, chosen: &str) -> Rights {
+    let mut only = rights.clone();
+    let wanted = rights.roles.get(chosen);
+    for g in only.people.values_mut().flatten() {
+        let theirs = rights.roles.get(&g.role);
+        let within = wanted.zip(theirs).is_some_and(|(w, t)| w.is_subset(t));
+        g.role = if within { chosen } else { "none of theirs" }.to_owned();
+    }
+    only
 }
 
 /// An answer as the case files write it.
@@ -158,6 +188,7 @@ impl fmt::Display for Said {
                     Reason::PersonOnly => "no:person_only",
                     Reason::Key => "no:key",
                     Reason::Missing => "no:missing",
+                    Reason::OtherRole => "no:other_role",
                     Reason::Proof => "no:proof",
                     Reason::Rule(_) => unreachable!(),
                 }),
@@ -167,6 +198,16 @@ impl fmt::Display for Said {
 }
 
 pub fn read(file: &str) -> File {
+    let file: File = parsed(file);
+    assert!(!file.cases.is_empty());
+    file
+}
+
+pub fn read_all(file: &str) -> Vec<File> {
+    parsed(file)
+}
+
+fn parsed<T: serde::de::DeserializeOwned>(file: &str) -> T {
     // Two crates share this file, and one lies deeper.
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut above = here
@@ -174,7 +215,5 @@ pub fn read(file: &str) -> File {
         .map(|d| d.join(format!("cases/{file}.json")));
     let path = above.find(|p| p.is_file()).expect("the file of cases");
     let text = std::fs::read_to_string(&path).unwrap();
-    let file: File = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    assert!(!file.cases.is_empty());
-    file
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"))
 }

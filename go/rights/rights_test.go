@@ -17,12 +17,20 @@ type file struct {
 	Bundle json.RawMessage `json:"bundle"`
 	Now    map[string]any  `json:"now"`
 	Cases  []question      `json:"cases"`
+	// Choices: of which roles somebody can choose one.
+	Choices []struct {
+		Says string   `json:"says"`
+		Who  string   `json:"who"`
+		Time *int64   `json:"time"`
+		Are  []string `json:"are"`
+	} `json:"choices"`
 }
 
 type question struct {
 	Says   string          `json:"says"`
 	Who    string          `json:"who"`
 	Key    json.RawMessage `json:"key"`
+	Chosen string          `json:"chosen"`
 	Action string          `json:"action"`
 	Thing  []string        `json:"thing"`
 	Now    map[string]any  `json:"now"`
@@ -42,7 +50,7 @@ func read(t *testing.T, name string, into any) {
 
 func (q question) asked(t *testing.T, usual map[string]any) (who Who, thing []Thing, now Now) {
 	t.Helper()
-	who.Sub = q.Who
+	who.Sub, who.Chosen = q.Who, q.Chosen
 	if q.Key != nil {
 		who.Key = &Key{All: bytes.Equal(q.Key, []byte(`"all"`))}
 		if !who.Key.All {
@@ -113,6 +121,19 @@ func TestCases(t *testing.T) {
 	var f file
 	read(t, "rights", &f)
 	answer(t, f)
+	b, err := Read(f.Bundle)
+	if err != nil || len(f.Choices) == 0 {
+		t.Fatal(err)
+	}
+	for _, c := range f.Choices {
+		time := int64(f.Now["time"].(float64))
+		if c.Time != nil {
+			time = *c.Time
+		}
+		if got := b.Choices(c.Who, time); !slices.Equal(got, c.Are) {
+			t.Errorf("%s: %q, want %q", c.Says, got, c.Are)
+		}
+	}
 }
 
 func TestByChance(t *testing.T) {

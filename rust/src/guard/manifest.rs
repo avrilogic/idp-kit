@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Wrong;
 use crate::rights::bundle::{Level, Proof};
@@ -14,7 +14,19 @@ pub struct Manifest {
     /// As the program wrote it.
     pub(super) text: String,
     titles: BTreeMap<String, String>,
+    roles: BTreeMap<String, Role>,
     rights: Rights,
+}
+
+/// A role that the program brings, for a list to choose from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Role {
+    /// Its name in the manifest.
+    pub name: String,
+    /// What people call it.
+    pub title: String,
+    /// More about it, or empty.
+    pub help: String,
 }
 
 impl Manifest {
@@ -48,8 +60,17 @@ impl Manifest {
         let mut manifest = Manifest {
             text: json.to_owned(),
             titles: BTreeMap::new(),
+            roles: BTreeMap::new(),
             rights,
         };
+        for (name, role) in wire.roles {
+            let role = Role {
+                name: name.clone(),
+                title: role.title,
+                help: role.help.unwrap_or_default(),
+            };
+            manifest.roles.insert(name, role);
+        }
         for (name, a) in wire.actions {
             let action = r::Action {
                 level: a.level.into(),
@@ -67,6 +88,12 @@ impl Manifest {
     #[must_use]
     pub fn title(&self, action: &str) -> Option<&str> {
         self.titles.get(action).map(String::as_str)
+    }
+
+    /// A role that it brings.
+    #[must_use]
+    pub fn role(&self, name: &str) -> Option<&Role> {
+        self.roles.get(name)
     }
 
     /// What it says, with nobody in it: the actions, and the roles with what
@@ -106,7 +133,7 @@ struct Wire {
     version: i64,
     title: String,
     actions: BTreeMap<String, Action>,
-    roles: BTreeMap<String, Role>,
+    roles: BTreeMap<String, WireRole>,
     #[serde(default)]
     things: BTreeMap<String, Thing>,
     #[serde(default)]
@@ -128,10 +155,9 @@ struct Action {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Role {
+struct WireRole {
     title: String,
-    #[serde(rename = "help")]
-    _help: Option<String>,
+    help: Option<String>,
     #[serde(default)]
     includes: Vec<String>,
     actions: Vec<String>,

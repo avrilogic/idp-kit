@@ -19,7 +19,18 @@ type Manifest struct {
 	// text is as the program wrote it.
 	text   string
 	titles map[string]string
+	roles  map[string]Role
 	rights rights.Rights
+}
+
+// Role is one that the program brings, for a list to choose from.
+type Role struct {
+	// Name in the manifest.
+	Name string `json:"name"`
+	// Title is what people call it.
+	Title string `json:"title"`
+	// Help says more about it, or is empty.
+	Help string `json:"help"`
 }
 
 type wire struct {
@@ -79,7 +90,7 @@ func ReadManifest(raw []byte) (*Manifest, error) {
 	if mistakes := w.mistakes(); len(mistakes) > 0 {
 		return nil, errors.New("manifest: " + strings.Join(mistakes, "; "))
 	}
-	m := &Manifest{text: string(raw), titles: map[string]string{}, rights: rights.Rights{
+	m := &Manifest{text: string(raw), titles: map[string]string{}, roles: map[string]Role{}, rights: rights.Rights{
 		FreshManage: 15 * 60, FreshOther: 24 * 60 * 60,
 		Actions: map[string]rights.Action{}, Things: map[string][]string{}, Roles: map[string]map[string]bool{},
 		People: map[string][]rights.Grant{},
@@ -96,6 +107,7 @@ func ReadManifest(raw []byte) (*Manifest, error) {
 		m.rights.Things[name] = t.In
 	}
 	for name, r := range w.Roles {
+		m.roles[name] = Role{Name: name, Title: *r.Title, Help: r.Help}
 		m.rights.Roles[name], _ = w.content(name)
 		if r.Everyone != nil {
 			m.rights.Everyone = append(m.rights.Everyone, name)
@@ -107,6 +119,12 @@ func ReadManifest(raw []byte) (*Manifest, error) {
 
 // Title is what people call an action, or empty.
 func (m *Manifest) Title(action string) string { return m.titles[action] }
+
+// Role is one that it brings.
+func (m *Manifest) Role(name string) (Role, bool) {
+	role, known := m.roles[name]
+	return role, known
+}
 
 // Rights is what it says, with nobody in it: the actions, and the roles with
 // what they include. Not to be changed.

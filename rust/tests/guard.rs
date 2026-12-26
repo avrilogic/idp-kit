@@ -47,6 +47,8 @@ struct Question {
     #[serde(default)]
     also: Vec<String>,
     key: Option<Value>,
+    chosen: Option<String>,
+    choices: Option<Vec<String>>,
     action: String,
     #[serde(default)]
     thing: Vec<String>,
@@ -257,7 +259,14 @@ async fn questions() {
                     Key::All
                 }
             }),
+            chosen: q.chosen.as_deref(),
         };
+        if let Some(choices) = &q.choices {
+            let roles = guard.roles(&account);
+            let names: Vec<&str> = roles.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(names, *choices, "{}", q.says);
+            assert!(roles.iter().all(|r| !r.title.is_empty()), "{}", q.says);
+        }
         let thing = q.thing.iter().map(|t| t.split_once(':').unwrap());
         let thing: Vec<Thing> = thing.map(|(kind, id)| Thing::new(kind, id)).collect();
         let now = Now {

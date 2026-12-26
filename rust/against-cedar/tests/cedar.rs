@@ -238,7 +238,8 @@ fn cedar(
 
 /// Asks both. Returns what was asked and answered differently.
 fn compare(rights: &Rights, cases: &[Case], times: Times) -> Vec<String> {
-    let set = policies(rights);
+    // What a choice means to the policies: that they have nothing else.
+    let mut sets = BTreeMap::from([(None, policies(rights))]);
     let mut different = vec![];
     for case in cases {
         let asked = asked::Asked::new(case, times);
@@ -247,7 +248,11 @@ fn compare(rights: &Rights, cases: &[Case], times: Times) -> Vec<String> {
         let ours = rights
             .check(&who, &case.action, &asked.thing, &asked.now)
             .is_yes();
-        if cedar(rights, &set, &who, &case.action, &asked.thing, &asked.now) != ours {
+        let set = sets.entry(case.chosen.as_deref()).or_insert_with(|| {
+            let chosen = case.chosen.as_deref().unwrap_or_default();
+            policies(&asked::narrowed(rights, chosen))
+        });
+        if cedar(rights, set, &who, &case.action, &asked.thing, &asked.now) != ours {
             different.push(format!("{}: we say {ours}, Cedar does not", case.says));
         }
     }
@@ -256,7 +261,9 @@ fn compare(rights: &Rights, cases: &[Case], times: Times) -> Vec<String> {
 
 #[test]
 fn the_cases() {
-    let File { bundle, now, cases } = read("rights");
+    let File {
+        bundle, now, cases, ..
+    } = read("rights");
     let rights = Bundle::read(bundle.get().as_bytes()).unwrap().rights;
     let different = compare(&rights, &cases, now);
     assert!(different.is_empty(), "{different:#?}");
@@ -316,7 +323,7 @@ fn ten_thousand_by_chance() {
         different.len()
     );
     // Chance has to reach every answer often enough to mean something.
-    assert_eq!(answers.len(), 13, "{answers:?}");
+    assert_eq!(answers.len(), 14, "{answers:?}");
     assert!(answers.values().all(|n| *n >= 20), "{answers:?}");
 
     let path = format!(

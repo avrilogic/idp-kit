@@ -55,16 +55,18 @@ type answer struct {
 }
 
 type question struct {
-	Says   string   `json:"says"`
-	Mode   string   `json:"mode"`
-	ID     string   `json:"id"`
-	Sub    string   `json:"sub"`
-	Roles  []string `json:"roles"`
-	Also   []string `json:"also"`
-	Key    any      `json:"key"`
-	Action string   `json:"action"`
-	Thing  []string `json:"thing"`
-	Now    struct {
+	Says    string   `json:"says"`
+	Mode    string   `json:"mode"`
+	ID      string   `json:"id"`
+	Sub     string   `json:"sub"`
+	Roles   []string `json:"roles"`
+	Also    []string `json:"also"`
+	Key     any      `json:"key"`
+	Chosen  string   `json:"chosen"`
+	Choices []string `json:"choices"`
+	Action  string   `json:"action"`
+	Thing   []string `json:"thing"`
+	Now     struct {
 		From     netip.Addr `json:"from"`
 		SignedIn *int64     `json:"signed_in"`
 		With     string     `json:"with"`
@@ -263,7 +265,7 @@ func TestQuestions(t *testing.T) {
 				t.Fatal(err)
 			}
 			g, l := start(t, manifest, there, mode, rowOf(t, q.Heard, f.Bundle))
-			who := guard.Account{ID: "7", Sub: q.Sub, Roles: q.Roles, Also: q.Also}
+			who := guard.Account{ID: "7", Sub: q.Sub, Roles: q.Roles, Also: q.Also, Chosen: q.Chosen}
 			if q.ID != "" {
 				who.ID = q.ID
 			}
@@ -274,6 +276,18 @@ func TestQuestions(t *testing.T) {
 				who.Key = &rights.Key{}
 				for _, action := range key {
 					who.Key.Actions = append(who.Key.Actions, action.(string))
+				}
+			}
+			if q.Choices != nil {
+				names := []string{}
+				for _, role := range g.Roles(who) {
+					names = append(names, role.Name)
+					if role.Title == "" {
+						t.Errorf("%s has no title", role.Name)
+					}
+				}
+				if !slices.Equal(names, q.Choices) {
+					t.Errorf("choices %q, want %q", names, q.Choices)
 				}
 			}
 			var thing []rights.Thing
