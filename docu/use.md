@@ -163,8 +163,8 @@ To connect a program:
 Whoever has several roles, or one that contains others, can use one of them alone: a developer sees the program as a viewer sees it, somebody with two duties sees
 only what belongs to the one they are doing.
 
-1. `guard.roles` / `guard.Roles` says which roles an account can choose, with their titles: its own, and those that lie wholly in one of them. With fewer than two there
-   is no entry in the menu.
+1. `guard.roles` / `guard.Roles` says which roles an account can choose, with their titles: its own, and those that lie wholly in one of them. None: there is
+   nothing to switch, and no entry in the menu.
 2. The program keeps the name of the chosen one **with the session**, not with the account: the next browser is not surprised, and two of them show two roles side by side.
    Before it does, it looks whether the role is among those that can be chosen.
 3. It passes it in the account, `chosen`, with each question of that session. Then the guard answers as if it were the only role they were given. Rules and proofs

@@ -206,19 +206,28 @@ func (g *Guard) by(ctx context.Context, ways *web.Ways, store Store) (*Guard, er
 }
 
 // Roles says of which roles this account can choose one to use alone, the widest
-// first: its own, and those that lie in one of them. With fewer than two there
-// is nothing to switch.
+// first: its own, and those that lie in one of them. None: there is nothing to
+// switch, because it has one role and no more.
 //
 // Roles that an administrator made at idp are not among them: idp does not tell
 // their names. As long as nothing is chosen they count like all others.
 func (g *Guard) Roles(who Account) []Role {
 	var names []string
+	besides := false
 	if g.mode != Idp || who.Sub == "" {
-		names = g.manifest.rights.ChoicesOf(who.Roles...)
+		all := &g.manifest.rights
+		names = all.ChoicesOf(who.Roles...)
+		besides = slices.ContainsFunc(who.Also, func(action string) bool {
+			_, known := all.Actions[action]
+			return known && !slices.ContainsFunc(who.Roles, func(role string) bool { return all.Roles[role][action] })
+		})
 	} else if bundle := g.Bundle(); bundle != nil {
 		names = bundle.Choices(who.Sub, clock())
 	}
 	known := []Role{}
+	if len(names) < 2 && !besides {
+		return known
+	}
 	for _, name := range names {
 		if role, ok := g.manifest.Role(name); ok {
 			known = append(known, role)

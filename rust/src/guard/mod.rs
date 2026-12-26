@@ -300,21 +300,30 @@ impl Guard {
     }
 
     /// Of which roles this account can choose one to use alone, the widest first:
-    /// its own, and those that lie in one of them. With fewer than two there is
-    /// nothing to switch.
+    /// its own, and those that lie in one of them. None: there is nothing to
+    /// switch, because it has one role and no more.
     ///
     /// Roles that an administrator made at idp are not among them: idp does not
     /// tell their names. As long as nothing is chosen they count like all others.
     #[must_use]
     pub fn roles(&self, who: &Account<'_>) -> Vec<Role> {
         let bundle = self.bundle();
-        let names = match (self.inner.mode, who.sub) {
+        let (names, besides) = match (self.inner.mode, who.sub) {
             (Mode::Idp, Some(sub)) => match &bundle {
-                Some(bundle) => bundle.rights.choices(sub, clock()),
-                None => vec![],
+                Some(bundle) => (bundle.rights.choices(sub, clock()), false),
+                None => (vec![], false),
             },
-            _ => self.manifest().rights().choices_of(who.roles),
+            _ => {
+                let all = self.manifest().rights();
+                let given = who.roles.iter().filter_map(|role| all.roles.get(*role));
+                let mut also = who.also.iter().filter(|a| all.actions.contains_key(**a));
+                let besides = also.any(|a| !given.clone().any(|role| role.contains(*a)));
+                (all.choices_of(who.roles), besides)
+            }
         };
+        if names.len() < 2 && !besides {
+            return vec![];
+        }
         let known = names.iter().filter_map(|name| self.manifest().role(name));
         known.cloned().collect()
     }
