@@ -49,12 +49,12 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use serde::Serialize;
 use tokio::sync::Notify;
 
-pub use crate::rights::{Answer, Key, Needed, Now, Thing};
+pub use crate::rights::{Answer, Key, Needed, Now, Reason, Thing};
 pub use crate::{Line, Log};
 pub use link::{Store, StoreError};
 pub use manifest::{Manifest, Role};
 
-use crate::rights::{At, Bundle, By, Grant, Reason, Rights, Who};
+use crate::rights::{At, Bundle, By, Grant, Rights, Who};
 use crate::web::{clean, clock};
 use crate::{Idp, Secret, Wrong};
 
