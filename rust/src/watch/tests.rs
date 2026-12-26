@@ -109,12 +109,19 @@ async fn begin_with(
     let (log, later) = (Lines::default(), Arc::new(AtomicI64::new(later)));
     let mut settings = there.watch(log.log());
     change(&mut settings);
-    let clock = {
+    let clock: Clock = {
         let later = later.clone();
         Box::new(move || web::clock() + later.load(Ordering::Relaxed))
     };
     let wait = Duration::from_millis(1200);
-    let watch = Watch::fixed(settings, Box::new(program), store.clone(), wait, clock).await;
+    let watch = Watch::fixed(
+        settings,
+        Box::new(program),
+        store.clone(),
+        wait,
+        Some(clock),
+    )
+    .await;
     Process {
         watch: watch.unwrap(),
         sign_in: Arc::new(Provider::new(there.settings(BACK)).unwrap()),
@@ -793,6 +800,37 @@ async fn settings() {
             .unwrap_err();
         assert!(error.to_string().starts_with(says), "{says}: {error}");
     }
+}
+
+/// How a program tests hours without idp, and the idp for tests shows sessions in
+/// their order.
+#[tokio::test]
+async fn hours_pass_for_a_program() {
+    let there = TestProvider::start().await;
+    let log = Lines::default();
+    let settings = there.watch(log.log());
+    let sign_in = Provider::new(there.settings(BACK)).unwrap();
+    let watch = Watch::start(settings, (), Row::default()).await.unwrap();
+    log.wait_for("sessions are compared with idp").await;
+    let mut sids = vec![];
+    for _ in 0..5 {
+        let (address, trip) = sign_in.begin(Wish::SignIn).await.unwrap();
+        let query = there.visit(&address).await;
+        let person = sign_in.finish(&trip, &query).await.unwrap();
+        watch.confirm(&trip, &person).await.unwrap();
+        sids.push(person.session);
+    }
+    assert_eq!(there.sessions("sub-1"), sids);
+
+    there.set(Switches {
+        silent: true,
+        ..Switches::default()
+    });
+    there.later(Duration::from_secs(20 * 60));
+    let calm = Standing::Goes { sensitive: false };
+    assert_eq!(watch.session(&sids[0]).await, calm);
+    there.later(Duration::from_secs(25 * 60 * 60));
+    assert_eq!(watch.session(&sids[0]).await, Standing::Rests);
 }
 
 /// Servers run on several threads; that this compiles is the test.

@@ -56,6 +56,19 @@ impl Store for Rights {
 }
 ```
 
+Agents and scripts come with keys of idp ([how](../docu/use.md#keys-of-agents-and-scripts)); ask for them first:
+
+```rust,ignore
+match guard.machine(header).await { // the value of `Authorization`
+    Ok(None) => { /* no key of idp: look for the session */ }
+    Ok(Some(machine)) => {
+        // the account of machine.sub
+        let account = Account { id: "7", machine: Some(&machine), ..Account::default() };
+    }
+    Err(refused) => { /* refused.status(), and challenge(Some(&refused), None) as WWW-Authenticate */ }
+}
+```
+
 Signed in means signed in at idp ([how](../docu/use.md#confirmed-a-second-leg-and-out-means-out)): `Watch::with(&idp, (), store, log)`, then `watch.confirm(&trip, &person)` in the callback and `watch.session(&person.session)` at each request.
 
 For accounts that idp keeps ([how](../docu/use.md#accounts-that-idp-keeps)), the program's own page can take the password, `provider.sign_in_here(Typing { … })`, and change it, `provider.change_password(Change { … })`. `Wish::Move(…)` and `Wish::Separate { subject }` are for `begin`.

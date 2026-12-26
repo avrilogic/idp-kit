@@ -79,6 +79,7 @@ struct Session {
     began: Instant,
     /// The program is not told.
     hidden: bool,
+    number: usize,
 }
 
 struct Account {
@@ -96,6 +97,8 @@ pub(super) struct Watched {
     waiting: Vec<(i64, Value)>,
     tokens: HashSet<String>,
     sessions: BTreeMap<String, Session>,
+    /// Counts them, also those that are over.
+    signed_in: usize,
     accounts: BTreeMap<String, Account>,
     compared: Compared,
     unread: BTreeMap<String, String>,
@@ -112,10 +115,18 @@ impl Watched {
             waiting: vec![],
             tokens: HashSet::new(),
             sessions: BTreeMap::new(),
+            signed_in: 0,
             accounts: BTreeMap::new(),
             compared: Compared::default(),
             unread: BTreeMap::new(),
         }
+    }
+
+    /// All sessions, the oldest first.
+    fn in_order(&self) -> Vec<(&String, &Session)> {
+        let mut all: Vec<_> = self.sessions.iter().collect();
+        all.sort_by_key(|(_, one)| one.number);
+        all
     }
 
     fn name(&self, number: i64) -> String {
@@ -144,10 +155,10 @@ impl TestProvider {
         result
     }
 
-    /// The names of somebody's sessions.
+    /// The names of somebody's sessions, in the order in which they signed in.
     pub fn sessions(&self, sub: &str) -> Vec<String> {
         let shared = self.shared();
-        let all = shared.watched.sessions.iter();
+        let all = shared.watched.in_order().into_iter();
         let all = all.filter(|(_, one)| one.sub == sub);
         all.map(|(sid, _)| sid.clone()).collect()
     }
@@ -343,7 +354,9 @@ pub(super) fn signs_in(
             }),
         });
     let sid = random();
+    shared.watched.signed_in += 1;
     let session = Session {
+        number: shared.watched.signed_in,
         sub: sub.clone(),
         acr: text("acr").unwrap_or_default(),
         txn: asked.get("nonce").cloned().unwrap_or_default(),
@@ -496,7 +509,7 @@ impl Watched {
             let named = |sub: &String| has.accounts.contains(sub) || signed_in.contains(sub);
             self.accounts.retain(|sub, _| named(sub));
         }
-        let sessions = self.sessions.iter().filter(|(_, one)| !one.hidden);
+        let sessions = self.in_order().into_iter().filter(|(_, one)| !one.hidden);
         let sessions = sessions.map(|(sid, one)| {
             let mut said = json!({
                 "sid": sid, "sub": one.sub, "acr": one.acr, "live": one.redeemed,

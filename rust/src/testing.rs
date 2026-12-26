@@ -18,16 +18,19 @@
 //! program can connect itself with it: [`TestProvider::line`]. It tells of
 //! sessions and accounts: [`TestProvider::watch`], [`TestProvider::end_session`],
 //! [`TestProvider::close_account`]. And it takes a [`PASSWORD`] that was typed in
-//! the program, and says yes to every move.
+//! the program, and says yes to every move. It makes keys for agents and scripts:
+//! [`TestProvider::make_key`], [`TestProvider::connect`]. And it lets hours pass:
+//! [`TestProvider::later`].
 
 mod connect;
 mod events;
+mod machines;
 mod rights;
 mod typed;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use axum::Router;
@@ -46,8 +49,10 @@ use tokio::sync::watch;
 use url::form_urlencoded;
 
 use crate::Settings;
+use crate::web::LATER;
 pub use connect::CODE;
 pub use events::{Compared, Events};
+pub use machines::MachineKey;
 pub use rights::Says;
 pub use typed::PASSWORD;
 
@@ -84,6 +89,8 @@ pub struct Switches {
     pub rights: Map<String, Value>,
     /// What is said instead of the rights.
     pub rights_says: Option<Says>,
+    /// Gives them as an idp does that knows no keys yet.
+    pub format_1: bool,
     /// What is said about the manifest, instead of taking it.
     pub manifest_says: Option<Says>,
     /// What goes wrong with sessions and accounts.
@@ -175,6 +182,7 @@ struct Shared {
     counter: usize,
     given: rights::Given,
     watched: events::Watched,
+    machines: machines::Machines,
     /// Rings when something is different.
     bell: watch::Sender<u64>,
 }
@@ -202,6 +210,8 @@ impl TestProvider {
         let listener = listener.expect("a free port");
         let port = listener.local_addr().expect("an address").port();
         let base = format!("http://127.0.0.1:{port}");
+        // Another one had this port before.
+        (LATER.lock().expect("nobody panics here")).remove(&base);
         let shared = Arc::new(Mutex::new(Shared {
             issuer: base.clone(),
             at: base.clone(),
@@ -215,12 +225,14 @@ impl TestProvider {
             counter: 1,
             given: rights::Given::default(),
             watched: events::Watched::new(),
+            machines: machines::Machines::default(),
             bell: watch::Sender::new(0),
         }));
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(describe))
             .route("/keys", get(keys))
             .route("/authorize", get(authorize))
+            .route(machines::AGENTS, get(machines::about))
             .route("/token", post(token))
             .route(connect::CA, get(connect::ca))
             .route(connect::PUSH, post(connect::push))
@@ -255,6 +267,16 @@ impl TestProvider {
     pub fn behind(&self, issuer: &str, at: &str) {
         let mut shared = self.shared();
         (shared.issuer, shared.at) = (issuer.to_owned(), at.to_owned());
+    }
+
+    /// So much more time has passed for the guard and the watch of every program
+    /// that asks it. With `silent` before, idp was not heard for so long.
+    pub fn later(&self, time: Duration) {
+        let addresses = BTreeSet::from([self.base.clone(), self.shared().at.clone()]);
+        let mut later = LATER.lock().expect("nobody panics here");
+        for at in addresses {
+            *later.entry(at).or_default() += time.as_secs() as i64;
+        }
     }
 
     fn shared(&self) -> MutexGuard<'_, Shared> {

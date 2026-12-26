@@ -35,10 +35,14 @@
 //! # }
 //! ```
 //!
-//! It never waits for idp when it is asked. Every error is a no.
+//! It never waits for idp when it is asked; only [`Guard::machine`] does, for a
+//! key that is not known here. Every error is a no.
 
 mod link;
+mod machine;
 mod manifest;
+mod resource;
+pub(crate) mod token;
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
@@ -47,14 +51,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use serde::Serialize;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 pub use crate::rights::{Answer, Key, Needed, Now, Reason, Thing};
 pub use crate::{Line, Log};
 pub use link::{Store, StoreError};
+pub use machine::{KeyRefused, Machine};
 pub use manifest::{Manifest, Role};
+pub use resource::{Resource, challenge};
 
-use crate::rights::{At, Bundle, By, Grant, Rights, Who};
+use crate::rights::{At, Bundle, By, Grant, Level, Rights, Who};
 use crate::web::{self, clean, clock};
 use crate::{Idp, Secret, Wrong};
 
@@ -134,7 +140,10 @@ pub struct Account<'a> {
     /// Actions that it has there besides: from roles that people made in the
     /// program itself.
     pub also: &'a [&'a str],
-    /// It asks by a key or an agent.
+    /// Who asks in their place by a key of idp: [`Guard::machine`]. Then `sub` is
+    /// whose key it is, whatever is said here, and `chosen` counts for nothing.
+    pub machine: Option<&'a Machine>,
+    /// It asks by a key of the program's own.
     pub key: Option<Key<'a>>,
     /// The role that they chose to use alone, out of [`Guard::roles`]. Keep it
     /// with the session and leave it out for keys. It only takes away.
@@ -186,6 +195,11 @@ struct Inner {
     /// The program has said where somebody is. idp shows it to whoever writes a
     /// rule about networks.
     knows_where: AtomicBool,
+    /// None without idp.
+    ways: Option<web::Ways>,
+    rounds: watch::Sender<machine::Rounds>,
+    /// The keys that idp has not been told about yet.
+    used: Mutex<BTreeSet<String>>,
 }
 
 #[derive(Default)]
@@ -257,7 +271,8 @@ impl Guard {
         Guard::by(Inner::new(manifest, mode, log)?, idp.ways(), store).await
     }
 
-    async fn by(inner: Inner, ways: web::Ways, store: impl Store) -> Result<Guard, Wrong> {
+    async fn by(mut inner: Inner, ways: web::Ways, store: impl Store) -> Result<Guard, Wrong> {
+        inner.ways = Some(ways.clone());
         let inner = Arc::new(inner);
         let task = match inner.mode {
             Mode::Own => None,
@@ -282,12 +297,19 @@ impl Guard {
         if now.from.is_some() {
             self.inner.knows_where.store(true, Ordering::Relaxed);
         }
+        let (mut who, actions) = (*who, who.machine.map(|m| &*m.actions));
+        let actions = actions.unwrap_or_default().iter();
+        let actions: Vec<&str> = actions.map(String::as_str).collect();
+        if let Some(machine) = who.machine {
+            (who.sub, who.chosen) = (Some(machine.sub.as_str()), None);
+            who.key = Some(Key::Only(&actions));
+        }
         let ask = Ask {
-            who,
+            who: &who,
             action,
             thing,
             now: Now {
-                time: clock(),
+                time: self.inner.clock(),
                 heard: 0,
                 ..*now
             },
@@ -315,12 +337,16 @@ impl Guard {
     ///
     /// Roles that an administrator made at idp are not among them: idp does not
     /// tell their names. As long as nothing is chosen they count like all others.
+    /// And a machine has nothing to choose.
     #[must_use]
     pub fn roles(&self, who: &Account<'_>) -> Vec<Role> {
+        if who.machine.is_some() {
+            return vec![];
+        }
         let bundle = self.bundle();
         let (names, besides) = match (self.inner.mode, who.sub) {
             (Mode::Idp, Some(sub)) => match &bundle {
-                Some(bundle) => (bundle.rights.choices(sub, clock()), false),
+                Some(bundle) => (bundle.rights.choices(sub, self.inner.clock()), false),
                 None => (vec![], false),
             },
             _ => {
@@ -352,7 +378,7 @@ impl Guard {
         Standing {
             mode: self.inner.mode,
             at: held.bundle.as_ref().map(|b| b.at),
-            heard: held.bundle.as_ref().map(|_| age(held.heard, clock())),
+            heard: (held.bundle.as_ref()).map(|_| age(held.heard, self.inner.clock())),
             trouble: held.trouble.clone(),
         }
     }
@@ -386,7 +412,14 @@ impl Inner {
             logged: Mutex::default(),
             look: Notify::new(),
             knows_where: AtomicBool::new(false),
+            ways: None,
+            rounds: watch::Sender::default(),
+            used: Mutex::default(),
         })
+    }
+
+    fn clock(&self) -> i64 {
+        self.ways.as_ref().map_or_else(clock, web::clock_on)
     }
 
     fn held(&self) -> std::sync::RwLockReadGuard<'_, Held> {
@@ -402,7 +435,7 @@ impl Inner {
     }
 
     fn once_a_day(&self, person: &str, action: &str, text: String) {
-        let today = clock() / (24 * 60 * 60);
+        let today = self.clock() / (24 * 60 * 60);
         let new = {
             let logged = self.logged.lock();
             let mut logged = logged.unwrap_or_else(PoisonError::into_inner);
@@ -493,7 +526,16 @@ impl Inner {
         Decision {
             answer,
             person: ask.who.id.to_owned(),
-            by_key: ask.who.key.is_some(),
+            by: match (ask.who.machine, ask.who.key) {
+                (Some(machine), _) => Some(format!("{}:{}", machine.kind(), machine.id)),
+                (None, key) => key.map(|_| "key".into()),
+            },
+            machine: ask.who.machine.is_some(),
+            scope: match self.manifest.rights().actions.get(ask.action) {
+                Some(action) if action.level == Level::Read => Some("read"),
+                Some(action) if action.level == Level::Change => Some("change"),
+                _ => None,
+            },
             chosen: ask.who.chosen.map(str::to_owned),
             action: ask.action.to_owned(),
             thing: thing.collect::<Vec<_>>().join("/"),
@@ -533,7 +575,10 @@ pub struct Decision {
     /// The answer, with its reason. Not for the page.
     pub answer: Answer,
     person: String,
-    by_key: bool,
+    by: Option<String>,
+    machine: bool,
+    /// What an app asks for to do this. None: nothing that it could.
+    scope: Option<&'static str>,
     chosen: Option<String>,
     action: String,
     thing: String,
@@ -576,10 +621,12 @@ impl Decision {
             Code::Refused => self.help.clone(),
             _ => vec![],
         };
+        let names = code == Code::Key && self.machine;
         Some(Refusal {
             code,
             action: self.title.clone(),
             help,
+            name: names.then(|| self.action.clone()),
         })
     }
 
@@ -595,8 +642,8 @@ impl Decision {
         if !self.thing.is_empty() {
             text += &format!(" thing={}", clean(&self.thing));
         }
-        if self.by_key {
-            text += " by=key";
+        if let Some(by) = &self.by {
+            text += &format!(" by={}", clean(by));
         }
         if let Some(chosen) = &self.chosen {
             text += &format!(" as={}", clean(chosen));
@@ -641,6 +688,10 @@ pub struct Refusal {
     pub action: String,
     /// Who can help. Empty: nobody is known.
     pub help: Vec<String>,
+    /// The action in the manifest, for a [`Machine`] whose key was not made for
+    /// it: an agent can ask its owner for it at idp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// What kind of no it is, as far as the person may know.
@@ -678,7 +729,11 @@ impl fmt::Display for Refusal {
                 f.write_str("Rights cannot be checked at the moment. Try again later.")?
             }
             Code::InPerson => write!(f, "No key and no agent can do {what}, only a person.")?,
-            Code::Key => write!(f, "This key was not made for {what}.")?,
+            Code::Key => {
+                let name = self.name.as_ref().map(|name| format!(" ({name})"));
+                let name = name.unwrap_or_default();
+                write!(f, "This key was not made for {what}{name}.")?;
+            }
             Code::OtherRole if self.action.is_empty() => {
                 f.write_str("This belongs to another of your roles.")?;
             }

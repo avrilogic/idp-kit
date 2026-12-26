@@ -2,6 +2,7 @@ package rights
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +22,36 @@ type Bundle struct {
 	Manifest int64
 	// Help names who can help somebody who lacks a right.
 	Help []string
+	// Format is how it was written. 1 is that of an idp that knows no keys yet.
+	Format int64
+	// Issued holds the keys of agents and scripts for this program, by their id.
+	Issued map[string]Issued
 	Rights
+}
+
+// Issued is a key that idp gave to an agent or a script of somebody.
+type Issued struct {
+	// Sub is whose it is.
+	Sub string
+	// Name is what they call it.
+	Name string
+	// Agent: an AI works with it, not a script.
+	Agent bool
+	// Until it is good, in seconds since 1970; nil: it does not end by itself.
+	Until *int64
+	// Actions are all that it was made for.
+	Actions []string
+	// Secrets are those that are good for it: two while one takes the place of the
+	// other.
+	Secrets []IssuedSecret
+}
+
+// IssuedSecret is what a secret is known by.
+type IssuedSecret struct {
+	// Hash is the SHA-256 of the whole text.
+	Hash [32]byte
+	// Until it is good; nil: as long as the key.
+	Until *int64
 }
 
 // At is a point in the life of the rights. It only goes up.
@@ -61,6 +91,17 @@ type wire struct {
 		On    *Thing `json:"on"`
 	} `json:"people"`
 	Rules []wireRule `json:"rules"`
+	Keys  map[string]struct {
+		Sub     string    `json:"sub"`
+		Name    *string   `json:"name"`
+		Agent   *bool     `json:"agent"`
+		Until   *int64    `json:"until"`
+		Actions *[]string `json:"actions"`
+		Secrets *[]struct {
+			Hash  string `json:"hash"`
+			Until *int64 `json:"until"`
+		} `json:"secrets"`
+	} `json:"keys"`
 }
 
 type wireRule struct {
@@ -104,15 +145,19 @@ func Read(raw []byte) (*Bundle, error) {
 	if err := strict(raw, &w); err != nil {
 		return nil, err
 	}
-	if w.Format != 1 {
+	if w.Format != 1 && w.Format != 2 {
 		return nil, fmt.Errorf("format %d is not known", w.Format)
 	}
 	if w.Program == "" || w.Epoch == nil || w.Version == nil || w.Manifest == nil || w.Fresh == nil ||
 		w.Fresh.Manage == nil || w.Fresh.Other == nil || w.Actions == nil || w.Roles == nil || w.People == nil {
 		return nil, errors.New("something is missing")
 	}
+	if (w.Format == 2) != (w.Keys != nil) {
+		return nil, errors.New("keys belong to format 2")
+	}
 	b := &Bundle{
 		Program: w.Program, At: At{*w.Epoch, *w.Version}, Manifest: *w.Manifest, Help: w.Help,
+		Format: w.Format, Issued: map[string]Issued{},
 		Rights: Rights{
 			FreshManage: *w.Fresh.Manage, FreshOther: *w.Fresh.Other,
 			Actions: map[string]Action{}, Things: w.Things, Roles: map[string]map[string]bool{},
@@ -144,6 +189,20 @@ func Read(raw []byte) (*Bundle, error) {
 			return nil, fmt.Errorf("rule %s: %w", r.ID, err)
 		}
 		b.Rules = append(b.Rules, rule)
+	}
+	for id, k := range w.Keys {
+		if k.Sub == "" || k.Name == nil || k.Agent == nil || k.Actions == nil || k.Secrets == nil {
+			return nil, fmt.Errorf("key %s: something is missing", id)
+		}
+		issued := Issued{Sub: k.Sub, Name: *k.Name, Agent: *k.Agent, Until: k.Until, Actions: *k.Actions}
+		for _, s := range *k.Secrets {
+			hash, err := hex.DecodeString(s.Hash)
+			if err != nil || len(hash) != 32 {
+				return nil, fmt.Errorf("key %s: a hash is none", id)
+			}
+			issued.Secrets = append(issued.Secrets, IssuedSecret{Hash: [32]byte(hash), Until: s.Until})
+		}
+		b.Issued[id] = issued
 	}
 	return b, nil
 }

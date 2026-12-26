@@ -9,11 +9,12 @@ use rand::RngExt;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::time::Instant;
 
 use super::Inner;
 use crate::Wrong;
 use crate::rights::Bundle;
-use crate::web::{Answer, PATIENCE, Way, Ways, clean, clock, refused};
+use crate::web::{Answer, PATIENCE, Way, Ways, clean, refused};
 
 /// So long idp may wait for something new, in seconds.
 const WAIT: u64 = 25;
@@ -56,6 +57,11 @@ pub(super) struct Link<S> {
     /// The rights as they came, and when this was kept.
     text: String,
     kept: i64,
+    /// Ask for the rights also if they are the same. Ours are of an idp that knew
+    /// no keys, or of a kit, and idp counts keys in its versions.
+    whole: bool,
+    /// When somebody last did not want to wait for the next question.
+    hurried: Option<Instant>,
     /// What was logged last about the manifest.
     said: String,
 }
@@ -69,6 +75,8 @@ impl<S: Store> Link<S> {
             store,
             text: String::new(),
             kept: 0,
+            whole: false,
+            hurried: None,
             said: String::new(),
             ways,
         };
@@ -119,7 +127,7 @@ impl<S: Store> Link<S> {
                     held.bundle = Some(Arc::new(bundle));
                     held.heard = heard;
                 });
-                (self.text, self.kept) = (text, heard);
+                (self.text, self.kept, self.whole) = (text, heard, true);
             }
         }
         Ok(())
@@ -143,17 +151,40 @@ impl<S: Store> Link<S> {
             }
             sent = sent || self.introduce().await;
             // What could not be sent is sent again soon.
-            let wait = if sent { WAIT } else { 1 };
-            match self.fetch(wait).await {
-                Ok(new) => {
+            let mut wait = if sent { WAIT } else { 1 };
+            let hurry = self.inner.is_in_a_hurry();
+            if hurry {
+                // One a second for all together.
+                if let Some(last) = self.hurried {
+                    tokio::time::sleep_until(last + APART).await;
+                }
+                (self.hurried, wait) = (Some(Instant::now()), 0);
+                self.inner.round_begins();
+            }
+            let used = self.inner.take_used();
+            let news = self.fetch(wait, &used).await;
+            if !matches!(news, Ok(Some(_))) {
+                // Twice is better than never.
+                self.inner.used(used);
+            }
+            if hurry {
+                self.inner.round_ends(news.is_ok());
+            }
+            match news {
+                Ok(None) => {}
+                Ok(Some(new)) => {
                     failed = 0;
                     self.trouble(None);
                     if !new {
-                        tokio::time::sleep(APART).await;
+                        tokio::select! {
+                            () = tokio::time::sleep(APART) => {}
+                            () = self.inner.hurry() => {}
+                        }
                     }
                 }
                 Err(why) => {
                     failed += 1;
+                    self.whole = true; // it may be another idp that comes back
                     self.trouble(Some(why));
                     self.pause(failed).await;
                 }
@@ -183,7 +214,11 @@ impl<S: Store> Link<S> {
         // take it away.
         let first = pause.min(APART);
         tokio::time::sleep(first).await;
-        let _ = tokio::time::timeout(pause - first, self.inner.look.notified()).await;
+        tokio::select! {
+            () = tokio::time::sleep(pause - first) => {}
+            () = self.inner.look.notified() => {}
+            () = self.inner.hurry() => {}
+        }
     }
 
     async fn ask(
@@ -219,23 +254,32 @@ impl<S: Store> Link<S> {
     }
 
     /// Asks for the rights. True: there were newer ones. False: ours are the
-    /// newest.
-    async fn fetch(&mut self, wait: u64) -> Result<bool, String> {
-        let own = self.inner.held().bundle.as_ref().map(|b| b.at);
-        let have = own.map(|at| at.to_string());
+    /// newest. None: it was waiting, and somebody is in a hurry.
+    async fn fetch(&mut self, wait: u64, used: &[String]) -> Result<Option<bool>, String> {
+        let own = self.inner.held().bundle.as_ref().map(|b| (b.at, b.format));
+        let have = own.filter(|(_, format)| *format != 1 || !self.whole);
+        let have = have.map(|(at, _)| at.to_string());
+        let own = own.map(|(at, _)| at);
+        let used = used.join(" ");
         let (seconds, mode) = (wait.to_string(), self.inner.mode.to_string());
         let mut form = vec![
             ("wait", seconds.as_str()),
             ("mode", mode.as_str()),
-            ("reads", "1"),
+            ("reads", "2"),
         ];
         form.extend(have.as_deref().map(|at| ("have", at)));
         if self.inner.knows_where.load(Ordering::Relaxed) {
             form.push(("where", "known"));
         }
+        if !used.is_empty() {
+            form.push(("used", &used));
+        }
         let time = Duration::from_secs(wait) + PATIENCE;
-        let answer = self.ask("bundle", &form, time).await?;
-        let heard = clock();
+        let answer = tokio::select! {
+            answer = self.ask("bundle", &form, time) => answer?,
+            () = self.inner.hurry(), if wait > 0 => return Ok(None),
+        };
+        let heard = self.inner.clock();
         match answer.status {
             StatusCode::OK => {
                 let bundle = Bundle::read(&answer.body)
@@ -256,11 +300,12 @@ impl<S: Store> Link<S> {
                     held.bundle = Some(Arc::new(bundle));
                     held.heard = heard;
                 });
+                self.whole = false;
                 let new = own != Some(at);
                 if new {
                     self.inner.say(false, format!("rights {at} are here"));
                 }
-                Ok(new)
+                Ok(Some(new))
             }
             StatusCode::NO_CONTENT => {
                 let at = answer.headers.get("idp-bundle");
@@ -277,7 +322,7 @@ impl<S: Store> Link<S> {
                 {
                     self.inner.say(true, e);
                 }
-                Ok(false)
+                Ok(Some(false))
             }
             _ => Err(refused(&answer)),
         }

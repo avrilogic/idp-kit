@@ -151,10 +151,21 @@ func TestByChance(t *testing.T) {
 func TestStrangeBundles(t *testing.T) {
 	var f file
 	read(t, "rights", &f)
-	text := string(f.Bundle)
+	const hash = "89e7c0707c533c4234129f9c2c12b0ec09f9d2f76effe92fe4cd8ecaf3d5c5f3"
+	text := strings.Replace(string(f.Bundle), `"format": 1`, `"format": 2, "keys": {"k1": {"sub": "ada", "name": "claude", "agent": true, "until": 7, "actions": ["a"], "secrets": [{"hash": "`+hash+`", "until": 8}]}}`, 1)
 	for _, c := range [][2]string{
-		{`"format": 1`, `"format": 2`},
-		{`"format": 1`, `"format": 1, "news": 1`},
+		{`"format": 2`, `"format": 1`},
+		{`"format": 2`, `"format": 3`},
+		{`"keys"`, `"kyes"`},
+		{`"sub": "ada", `, ``},
+		{`"name": "claude", `, ``},
+		{`"agent": true, `, ``},
+		{`"actions": ["a"], `, ``},
+		{`"until": 7`, `"since": 7`},
+		{`"until": 8`, `"since": 8`},
+		{hash, hash[2:]},
+		{hash, "zz" + hash[2:]},
+		{`"format": 2`, `"format": 2, "news": 1`},
 		{`"level": "read"`, `"level": "look"`},
 		{`"proof": "again"`, `"proof": "blood"`},
 		{`"person_only"`, `"person_onyl"`},
@@ -175,7 +186,14 @@ func TestStrangeBundles(t *testing.T) {
 			t.Errorf("%s -> %s is taken", c[0], c[1])
 		}
 	}
-	if _, err := Read([]byte(text)); err != nil {
+	b, err := Read([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := b.Issued["k1"]; b.Format != 2 || k.Sub != "ada" || !k.Agent || *k.Until != 7 || k.Secrets[0].Hash[0] != 0x89 || *k.Secrets[0].Until != 8 {
+		t.Errorf("%+v", k)
+	}
+	if b, err := Read(f.Bundle); err != nil || b.Format != 1 || len(b.Issued) != 0 {
 		t.Error(err)
 	}
 }

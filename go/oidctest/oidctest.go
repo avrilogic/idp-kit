@@ -11,7 +11,9 @@
 // It gives rights as well: [Provider.Guard], [Provider.Give]. A program can
 // connect itself with it: [Provider.Line]. It tells of sessions and accounts:
 // [Provider.Watch], [Provider.EndSession], [Provider.CloseAccount]. And it takes a
-// [Password] that was typed in the program, and says yes to every move.
+// [Password] that was typed in the program, and says yes to every move. It makes
+// keys for agents and scripts: [Provider.MakeKey], [Provider.Connect]. And it lets
+// hours pass: [Provider.Later].
 package oidctest
 
 import (
@@ -37,6 +39,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	idpkit "code.jeanavril.com/jean/idp-kit/go"
+	"code.jeanavril.com/jean/idp-kit/go/internal/web"
 )
 
 // The service as the test provider knows it.
@@ -73,6 +76,8 @@ type Switches struct {
 	Rights map[string]any `json:"rights"`
 	// RightsSays is what is said instead of the rights.
 	RightsSays *Says `json:"rights_says"`
+	// Format1 gives them as an idp does that knows no keys yet.
+	Format1 bool `json:"format_1"`
 	// ManifestSays is what is said about the manifest, instead of taking it.
 	ManifestSays *Says `json:"manifest_says"`
 	// Events is what goes wrong with sessions and accounts.
@@ -136,17 +141,19 @@ type Provider struct {
 	watched  watched
 	pushed   map[string]url.Values
 	password string
+	machines machines
+	later    time.Duration
 	// issuer and at are what it calls itself, if something stands in front of it.
 	issuer, at string
 }
 
 // New starts it on a free port; Close stops it.
 func New() *Provider {
-	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}, given: newGiven(), program: newProgram(), watched: newWatched(), pushed: map[string]url.Values{}, password: Password}
+	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}, given: newGiven(), program: newProgram(), watched: newWatched(), pushed: map[string]url.Values{}, password: Password, machines: newMachines()}
 	mux := http.NewServeMux()
 	for path, h := range map[string]http.HandlerFunc{
 		"GET " + discovery: p.describe, "GET /keys": p.keys, "GET /authorize": p.authorize, "POST /token": p.token,
-		"GET /ca": p.ca, "POST /par": p.push, "POST " + registerPath: p.register,
+		"GET " + agentsPath: p.aboutAgents, "GET /ca": p.ca, "POST /par": p.push, "POST " + registerPath: p.register,
 		"POST " + challengePath: p.challenge, "POST " + passwordPath: p.changePassword,
 	} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +168,19 @@ func New() *Provider {
 	p.watch(mux)
 	p.Server = httptest.NewServer(mux)
 	p.Behind(p.URL, p.URL)
+	p.Later(0)
 	return p
+}
+
+// Later: so much more time has passed for the guard and the watch of every
+// program that asks it. With {Silent: true} before, idp was not heard for so long.
+func (p *Provider) Later(d time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.later += d
+	for _, at := range []string{p.URL, p.at} {
+		web.Later(at, p.later)
+	}
 }
 
 // Behind: something stands in front of it, and from now on it calls itself by

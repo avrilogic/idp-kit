@@ -76,6 +76,8 @@ type watched struct {
 	waiting  []told
 	tokens   map[string]bool
 	sessions map[string]*session
+	// signedIn counts them, also those that are over.
+	signedIn int
 	accounts map[string]*account
 	compared Compared
 	errs     map[string]string
@@ -92,6 +94,7 @@ type session struct {
 	began         time.Time
 	// hidden: the program is not told.
 	hidden bool
+	number int
 }
 
 type account struct {
@@ -120,16 +123,18 @@ func (p *Provider) with(f func(w *watched)) {
 	p.given.ring()
 }
 
-// Sessions are the names of somebody's sessions.
+// Sessions are the names of somebody's sessions, in the order in which they
+// signed in.
 func (p *Provider) Sessions(sub string) (all []string) {
 	p.with(func(w *watched) {
-		for sid, one := range w.sessions {
-			if one.sub == sub {
-				all = append(all, sid)
-			}
-		}
+		all = slices.DeleteFunc(w.inOrder(), func(sid string) bool { return w.sessions[sid].sub != sub })
 	})
 	return all
+}
+
+// inOrder are all sessions, the oldest first.
+func (w *watched) inOrder() []string {
+	return slices.SortedFunc(maps.Keys(w.sessions), func(a, b string) int { return w.sessions[a].number - w.sessions[b].number })
 }
 
 // EndSession signs somebody out there, by [idpkit.Person.Session].
@@ -257,7 +262,8 @@ func (p *Provider) signsIn(q url.Values) string {
 		}}
 	}
 	sid := web.Random()
-	one := &session{sub: sub, acr: acr, txn: q.Get("nonce"), began: time.Now(), hidden: wrong.Missing}
+	w.signedIn++
+	one := &session{number: w.signedIn, sub: sub, acr: acr, txn: q.Get("nonce"), began: time.Now(), hidden: wrong.Missing}
 	w.sessions[sid] = one
 	said := map[string]string{"sid": sid, "sub": sub, "acr": acr, "txn": one.txn}
 	maps.Copy(said, wrong.Announce)
@@ -371,7 +377,8 @@ func (p *Provider) compare(r *http.Request) reply {
 	}
 	w.waiting = nil
 	sessions, accounts := []any{}, []any{}
-	for sid, one := range w.sessions {
+	for _, sid := range w.inOrder() {
+		one := w.sessions[sid]
 		switch {
 		case one.redeemed && time.Since(one.began) > 6*time.Minute && !slices.Contains(has.Sessions, sid):
 			delete(w.sessions, sid)

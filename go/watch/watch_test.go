@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -729,6 +730,54 @@ func TestSettings(t *testing.T) {
 		change(&s)
 		if _, err := watch.Start(t.Context(), s, watch.Program{}, &row{}); err == nil || !strings.HasPrefix(err.Error(), says) {
 			t.Errorf("%s: %v", says, err)
+		}
+	}
+}
+
+// How a program tests hours without idp, and what the idp for tests shows in
+// order.
+func TestHoursPassForAProgram(t *testing.T) {
+	t.Parallel()
+	there := provider(t, oidctest.Switches{})
+	signIn, err := idpkit.New(there.Settings(back))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &lines{}
+	w, err := watch.Start(t.Context(), there.Watch(slog.New(log)), watch.Program{}, &row{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.waitFor(t, "sessions are compared with idp")
+	var sids []string
+	for range 5 {
+		address, trip, err := signIn.Begin(t.Context(), idpkit.SignIn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		who, err := signIn.Finish(t.Context(), trip, there.Visit(address))
+		if err == nil {
+			err = w.Confirm(t.Context(), trip, who)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		sids = append(sids, who.Session)
+	}
+	if got := there.Sessions("sub-1"); !slices.Equal(got, sids) {
+		t.Errorf("%q, want %q", got, sids)
+	}
+
+	there.Set(oidctest.Switches{Silent: true})
+	for _, c := range []struct {
+		later time.Duration
+		want  watch.Standing
+	}{
+		{20 * time.Minute, watch.Standing{Is: watch.Goes}}, {25 * time.Hour, watch.Standing{Is: watch.Rests}},
+	} {
+		there.Later(c.later)
+		if got := w.Session(t.Context(), sids[0]); got != c.want {
+			t.Errorf("after %s: %+v, want %+v", c.later, got, c.want)
 		}
 	}
 }

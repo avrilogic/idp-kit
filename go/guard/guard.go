@@ -16,7 +16,8 @@
 //		http.Error(w, refusal.String(), http.StatusForbidden) // This needs “Write pages”. Ada can help.
 //	}
 //
-// It never waits for idp when it is asked. Every error is a no.
+// It never waits for idp when it is asked; only [Guard.Machine] does, for a key
+// that is not known here. Every error is a no.
 package guard
 
 import (
@@ -87,7 +88,10 @@ type Account struct {
 	// Also holds actions that it has there besides: from roles that people made
 	// in the program itself.
 	Also []string
-	// Key: it asks by a key or an agent.
+	// Machine is who asks in their place by a key of idp: [Guard.Machine]. Then
+	// Sub is whose key it is, whatever is said here, and Chosen counts for nothing.
+	Machine *Machine
+	// Key: it asks by a key of the program's own.
 	Key *rights.Key
 	// Chosen is the role that they chose to use alone, out of [Guard.Roles]. Keep
 	// it with the session and leave it out for keys. It only takes away.
@@ -111,6 +115,8 @@ type Guard struct {
 	manifest *Manifest
 	mode     Mode
 	log      *slog.Logger
+	// ways: nil without idp.
+	ways *web.Ways
 
 	mu     sync.RWMutex
 	bundle *rights.Bundle
@@ -129,12 +135,23 @@ type Guard struct {
 	// knowsWhere: the program has said where somebody is. idp shows it to whoever
 	// writes a rule about networks.
 	knowsWhere atomic.Bool
+
+	// next is the question for all who bring a key that is not known here.
+	next atomic.Pointer[round]
+	// used holds the keys that idp has not been told about yet.
+	usedMu sync.Mutex
+	used   map[string]bool
 }
 
 // clocks: two looks at the same one. A little back is the clock being set right.
 const clocks = 60
 
-func clock() int64 { return time.Now().Unix() }
+func (g *Guard) clock() int64 {
+	if g.ways == nil {
+		return time.Now().Unix()
+	}
+	return g.ways.Clock()
+}
 
 func age(heard, now int64) int64 {
 	if age := now - heard; age < -clocks || age > 0 {
@@ -194,7 +211,9 @@ func (g *Guard) by(ctx context.Context, ways *web.Ways, store Store) (*Guard, er
 	if g.mode == Own {
 		return g, nil
 	}
-	l := &link{Guard: g, ways: ways, store: store}
+	g.ways = ways
+	g.next.Store(newRound())
+	l := &link{Guard: g, store: store}
 	// With what was kept, if there is a way already.
 	if way := ways.Now(); way != nil {
 		if err := l.goBy(ctx, way); err != nil {
@@ -210,8 +229,12 @@ func (g *Guard) by(ctx context.Context, ways *web.Ways, store Store) (*Guard, er
 // switch, because it has one role and no more.
 //
 // Roles that an administrator made at idp are not among them: idp does not tell
-// their names. As long as nothing is chosen they count like all others.
+// their names. As long as nothing is chosen they count like all others. And a
+// machine has nothing to choose.
 func (g *Guard) Roles(who Account) []Role {
+	if who.Machine != nil {
+		return []Role{}
+	}
 	var names []string
 	besides := false
 	if g.mode != Idp || who.Sub == "" {
@@ -222,7 +245,7 @@ func (g *Guard) Roles(who Account) []Role {
 			return known && !slices.ContainsFunc(who.Roles, func(role string) bool { return all.Roles[role][action] })
 		})
 	} else if bundle := g.Bundle(); bundle != nil {
-		names = bundle.Choices(who.Sub, clock())
+		names = bundle.Choices(who.Sub, g.clock())
 	}
 	known := []Role{}
 	if len(names) < 2 && !besides {
@@ -253,7 +276,7 @@ func (g *Guard) Standing() Standing {
 	s := Standing{Mode: g.mode, Trouble: g.trouble}
 	if g.bundle != nil {
 		at := g.bundle.At
-		s.At, s.Heard = &at, age(g.heard, clock())
+		s.At, s.Heard = &at, age(g.heard, g.clock())
 	}
 	return s
 }
@@ -280,7 +303,10 @@ func (g *Guard) Check(who Account, action string, thing []rights.Thing, now righ
 	if now.From.IsValid() {
 		g.knowsWhere.Store(true)
 	}
-	now.Time, now.Heard = clock(), 0
+	if m := who.Machine; m != nil {
+		who.Sub, who.Chosen, who.Key = m.Sub, "", &rights.Key{Actions: m.Actions}
+	}
+	now.Time, now.Heard = g.clock(), 0
 	a := ask{who, action, thing, now}
 	var d Decision
 	switch {
@@ -299,7 +325,7 @@ func (g *Guard) Check(who Account, action string, thing []rights.Thing, now righ
 }
 
 func (g *Guard) onceADay(person, action, text string) {
-	today, key := clock()/(24*60*60), [2]string{person, action}
+	today, key := g.clock()/(24*60*60), [2]string{person, action}
 	g.loggedMu.Lock()
 	if g.today != today || g.logged == nil {
 		g.today, g.logged = today, map[[2]string]bool{}
@@ -358,8 +384,20 @@ func (g *Guard) decision(a ask, answer rights.Answer, bundle *rights.Bundle) Dec
 		thing[i] = t.Kind + ":" + t.ID
 	}
 	d := Decision{
-		Answer: answer, person: a.who.ID, byKey: a.who.Key != nil, chosen: a.who.Chosen, action: a.action,
+		Answer: answer, person: a.who.ID, chosen: a.who.Chosen, action: a.action,
 		thing: strings.Join(thing, "/"), title: g.manifest.Title(a.action),
+	}
+	switch g.manifest.rights.Actions[a.action].Level {
+	case rights.LevelRead:
+		d.scope = "read"
+	case rights.LevelChange:
+		d.scope = "change"
+	}
+	if a.who.Key != nil {
+		d.by = "key"
+	}
+	if m := a.who.Machine; m != nil {
+		d.by, d.machine = m.kind()+":"+m.ID, true
 	}
 	if bundle != nil {
 		d.help, d.at = bundle.Help, &bundle.At
@@ -382,10 +420,12 @@ type Decision struct {
 	// Answer with its reason. Not for the page.
 	Answer rights.Answer
 
-	person, action, thing, title, chosen string
-	byKey                                bool
-	help                                 []string
-	at                                   *rights.At
+	person, action, thing, title, chosen, by string
+	// scope is what an app asks for to do this. Empty: nothing that it could.
+	scope   string
+	machine bool
+	help    []string
+	at      *rights.At
 }
 
 // Yes says whether it is one. Everything else is none.
@@ -413,6 +453,9 @@ func (d Decision) ForPerson() *Refusal {
 		r.Code = InPerson
 	case rights.NotInKey:
 		r.Code = Key
+		if d.machine {
+			r.Name = d.action
+		}
 	case rights.OtherRole:
 		r.Code = OtherRole
 	}
@@ -429,8 +472,8 @@ func (d Decision) ForLog() string {
 	if d.thing != "" {
 		text += " thing=" + web.Clean(d.thing)
 	}
-	if d.byKey {
-		text += " by=key"
+	if d.by != "" {
+		text += " by=" + web.Clean(d.by)
 	}
 	if d.chosen != "" {
 		text += " as=" + web.Clean(d.chosen)
@@ -456,6 +499,9 @@ type Refusal struct {
 	Action string `json:"action"`
 	// Help names who can help. Empty: nobody is known.
 	Help []string `json:"help"`
+	// Name is the action in the manifest, for a [Machine] whose key was not made
+	// for it: an agent can ask its owner for it at idp.
+	Name string `json:"name,omitempty"`
 }
 
 // Code says what kind of no it is, as far as the person may know.
@@ -492,6 +538,9 @@ func (r *Refusal) String() string {
 	case InPerson:
 		text = "No key and no agent can do " + what + ", only a person."
 	case Key:
+		if r.Name != "" {
+			what += " (" + r.Name + ")"
+		}
 		text = "This key was not made for " + what + "."
 	case OtherRole:
 		text = "This needs " + what + ", from another of your roles."

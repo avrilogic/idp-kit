@@ -72,7 +72,7 @@ impl TestProvider {
         shared.given.said.get(path).cloned().unwrap_or_default()
     }
 
-    fn ring(&self) {
+    pub(super) fn ring(&self) {
         let mut shared = self.shared();
         shared.given.version += 1;
         shared.bell.send_modify(|n| *n += 1);
@@ -117,7 +117,7 @@ impl Shared {
         Some(Some(say(StatusCode::UNAUTHORIZED, &body)))
     }
 
-    fn bundle(&self) -> Option<Map<String, Value>> {
+    fn bundle(&self, reads: i64) -> Option<Map<String, Value>> {
         let manifest = self.given.manifest.as_ref()?;
         let rights = manifest.rights();
         let actions = rights.actions.iter().map(|(name, a)| {
@@ -164,6 +164,10 @@ impl Shared {
         let Value::Object(mut bundle) = bundle else {
             return None;
         };
+        if reads >= 2 && !self.switches.format_1 {
+            bundle["format"] = json!(2);
+            bundle.insert("keys".into(), self.machines.wire());
+        }
         self.change(&mut bundle, &self.switches.rights);
         Some(bundle)
     }
@@ -221,6 +225,7 @@ pub(super) async fn bundle(
     let wait = form.get("wait").and_then(|w| w.parse().ok()).unwrap_or(0);
     let until = Instant::now() + Duration::from_secs(wait);
     let have = form.get("have").cloned();
+    let reads = form.get("reads").and_then(|r| r.parse().ok()).unwrap_or(1);
     let mut ear = {
         let mut shared = shared.lock().expect("nobody panics here");
         shared.count(BUNDLE);
@@ -237,9 +242,14 @@ pub(super) async fn bundle(
                 if let Some(wrong) = shared.wrong(&headers, &form, says.as_ref()) {
                     break wrong;
                 }
+                if !known {
+                    let used = form.get("used").map(String::as_str).unwrap_or_default();
+                    let used = used.split_whitespace().map(str::to_owned);
+                    shared.machines.used.extend(used);
+                }
                 known = true;
             }
-            let Some(bundle) = shared.bundle() else {
+            let Some(bundle) = shared.bundle(reads) else {
                 let body = json!({ "error": "no manifest is accepted yet" });
                 break Some(say(StatusCode::NOT_FOUND, &body));
             };

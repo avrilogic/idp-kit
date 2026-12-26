@@ -16,8 +16,39 @@ pub struct Bundle {
     pub manifest: i64,
     /// Who can help somebody who lacks a right.
     pub help: Vec<String>,
+    /// How it was written. 1 is that of an idp that knows no keys yet.
+    pub format: i64,
+    /// The keys of agents and scripts for this program, by their id.
+    pub issued: BTreeMap<String, Issued>,
     /// The rights.
     pub rights: r::Rights,
+}
+
+/// A key that idp gave to an agent or a script of somebody.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issued {
+    /// Whose it is.
+    pub sub: String,
+    /// What they call it.
+    pub name: String,
+    /// An AI works with it, not a script.
+    pub agent: bool,
+    /// Until then it is good, in seconds since 1970. None: it does not end by
+    /// itself.
+    pub until: Option<i64>,
+    /// All that it was made for.
+    pub actions: Vec<String>,
+    /// Those that are good for it: two while one takes the place of the other.
+    pub secrets: Vec<IssuedSecret>,
+}
+
+/// What a secret is known by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedSecret {
+    /// The SHA-256 of the whole text.
+    pub hash: [u8; 32],
+    /// Until then it is good. None: as long as the key.
+    pub until: Option<i64>,
 }
 
 /// A point in the life of the rights: the epoch and the version within it.
@@ -44,9 +75,17 @@ impl Bundle {
     /// it must not guess what a new kind of rule would have taken away.
     pub fn read(json: &[u8]) -> Result<Bundle, String> {
         let b: Wire = serde_json::from_slice(json).map_err(|e| e.to_string())?;
-        if b.format != 1 {
+        if !matches!(b.format, 1 | 2) {
             return Err(format!("format {} is not known", b.format));
         }
+        if (b.format == 2) != b.keys.is_some() {
+            return Err("keys belong to format 2".into());
+        }
+        let keys = b.keys.unwrap_or_default().into_iter();
+        let issued = keys.map(|(id, key)| match key.read() {
+            Some(key) => Ok((id, key)),
+            None => Err(format!("key {id}: a hash is none")),
+        });
         let keep = |(name, a): (String, Action)| {
             let action = r::Action {
                 level: a.level.into(),
@@ -90,6 +129,8 @@ impl Bundle {
             },
             manifest: b.manifest,
             help: b.help,
+            format: b.format,
+            issued: issued.collect::<Result<_, _>>()?,
             rights,
         })
     }
@@ -115,6 +156,54 @@ struct Wire {
     people: BTreeMap<String, Vec<Grant>>,
     #[serde(default)]
     rules: Vec<Rule>,
+    keys: Option<BTreeMap<String, WireKey>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireKey {
+    sub: String,
+    name: String,
+    agent: bool,
+    until: Option<i64>,
+    actions: Vec<String>,
+    secrets: Vec<WireSecret>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireSecret {
+    hash: String,
+    until: Option<i64>,
+}
+
+impl WireKey {
+    fn read(self) -> Option<Issued> {
+        let secrets = self.secrets.iter().map(|secret| {
+            let until = secret.until;
+            unhex(&secret.hash).map(|hash| IssuedSecret { hash, until })
+        });
+        Some(Issued {
+            secrets: secrets.collect::<Option<_>>()?,
+            sub: self.sub,
+            name: self.name,
+            agent: self.agent,
+            until: self.until,
+            actions: self.actions,
+        })
+    }
+}
+
+fn unhex(text: &str) -> Option<[u8; 32]> {
+    let digit = |b: u8| char::from(b).to_digit(16);
+    let mut bytes = [0; 32];
+    if text.len() != 2 * bytes.len() {
+        return None;
+    }
+    for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().chunks(2)) {
+        *byte = u8::try_from(digit(pair[0])? * 16 + digit(pair[1])?).ok()?;
+    }
+    Some(bytes)
 }
 
 #[derive(Deserialize)]

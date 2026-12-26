@@ -2,5 +2,5 @@
 
 pub(crate) mod bundle;
 
-pub use bundle::{At, Bundle};
+pub use bundle::{At, Bundle, Issued, IssuedSecret};
 pub use idp_rights::*;

@@ -1,6 +1,10 @@
 //! How the kit talks to the provider.
 
+#[cfg(feature = "testing")]
+use std::collections::BTreeMap;
 use std::sync::Arc;
+#[cfg(feature = "testing")]
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{self, HeaderMap};
@@ -25,6 +29,23 @@ const CONNECT: Duration = Duration::from_secs(4);
 pub(crate) fn clock() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |d| d.as_secs().try_into().unwrap_or(i64::MAX))
+}
+
+/// How much more time has passed for whoever asks idp at an address, in seconds:
+/// tests let hours pass.
+#[cfg(feature = "testing")]
+pub(crate) static LATER: Mutex<BTreeMap<String, i64>> = Mutex::new(BTreeMap::new());
+
+/// The clock by which whatever idp said on this way grows old.
+pub(crate) fn clock_on(ways: &Ways) -> i64 {
+    #[cfg(feature = "testing")]
+    if let Some(way) = &*ways.borrow()
+        && let Some(more) = (LATER.lock().ok()).and_then(|later| later.get(&way.at).copied())
+    {
+        return clock() + more;
+    }
+    let _ = ways;
+    clock()
 }
 
 /// A foreign text as one short line.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -37,10 +38,45 @@ type file struct {
 		To    any     `json:"to"`
 		Wrong *string `json:"wrong"`
 	} `json:"manifests"`
-	Bundle          map[string]any `json:"bundle"`
-	Questions       []question     `json:"questions"`
-	AnswersAbout    string         `json:"answers_about"`
-	Answers         []answer       `json:"answers"`
+	Bundle    map[string]any `json:"bundle"`
+	KeysAbout string         `json:"keys_about"`
+	Keys      map[string]struct {
+		Sub     string   `json:"sub"`
+		Name    string   `json:"name"`
+		Agent   bool     `json:"agent"`
+		Until   int64    `json:"until,omitempty"`
+		Actions []string `json:"actions"`
+		Secrets []struct {
+			Hash  string `json:"hash"`
+			Until int64  `json:"until,omitempty"`
+		} `json:"secrets"`
+	} `json:"keys"`
+	MachinesAbout string `json:"machines_about"`
+	Machines      []struct {
+		Says          string            `json:"says"`
+		Mode          string            `json:"mode"`
+		Authorization string            `json:"authorization"`
+		Heard         int64             `json:"heard"`
+		Switches      oidctest.Switches `json:"switches"`
+		Asks          bool              `json:"asks"`
+		Key           string            `json:"key"`
+		By            string            `json:"by"`
+		Status        int               `json:"status"`
+		Reason        string            `json:"reason"`
+	} `json:"machines"`
+	Resources []struct {
+		Says     string         `json:"says"`
+		Resource string         `json:"resource"`
+		Issuer   string         `json:"issuer"`
+		Path     string         `json:"path"`
+		JSON     map[string]any `json:"json"`
+		Nothing  string         `json:"nothing"`
+		Refused  string         `json:"refused"`
+		Wrong    string         `json:"wrong"`
+	} `json:"resources"`
+	Questions       []question `json:"questions"`
+	AnswersAbout    string     `json:"answers_about"`
+	Answers         []answer   `json:"answers"`
 	ManifestAnswers []struct {
 		answer
 		Again bool `json:"again"`
@@ -61,6 +97,7 @@ type question struct {
 	Sub     string   `json:"sub"`
 	Roles   []string `json:"roles"`
 	Also    []string `json:"also"`
+	Machine string   `json:"machine"`
 	Key     any      `json:"key"`
 	Chosen  string   `json:"chosen"`
 	Choices []string `json:"choices"`
@@ -75,7 +112,9 @@ type question struct {
 	Log    string         `json:"log"`
 	Person string         `json:"person"`
 	JSON   map[string]any `json:"json"`
-	Logs   string         `json:"logs"`
+	// Challenge is the header of the 403 to a machine.
+	Challenge string `json:"challenge"`
+	Logs      string `json:"logs"`
 }
 
 func cases(t *testing.T) (f file, manifest []byte) {
@@ -89,10 +128,22 @@ func cases(t *testing.T) (f file, manifest []byte) {
 	if err := d.Decode(&f); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Manifests) == 0 || len(f.Questions) == 0 || len(f.Answers) == 0 || len(f.ManifestAnswers) == 0 {
+	if len(f.Manifests) == 0 || len(f.Machines) == 0 || len(f.Resources) == 0 || len(f.Questions) == 0 || len(f.Answers) == 0 || len(f.ManifestAnswers) == 0 {
 		t.Fatal("no cases")
 	}
 	return f, text(t, f.Manifest)
+}
+
+// withKeys is the bundle in format 2.
+func (f file) withKeys() map[string]any {
+	all := maps.Clone(f.Bundle)
+	all["format"], all["keys"] = 2, f.Keys
+	return all
+}
+
+func (f file) machine(id string) *guard.Machine {
+	k := f.Keys[id]
+	return &guard.Machine{ID: id, Sub: k.Sub, Name: k.Name, Agent: k.Agent, Actions: k.Actions}
 }
 
 func text(t *testing.T, v any) []byte {
@@ -269,6 +320,9 @@ func TestQuestions(t *testing.T) {
 			if q.ID != "" {
 				who.ID = q.ID
 			}
+			if q.Machine != "" {
+				who.Machine = f.machine(q.Machine)
+			}
 			switch key := q.Key.(type) {
 			case string:
 				who.Key = &rights.Key{All: key == "all"}
@@ -312,6 +366,9 @@ func TestQuestions(t *testing.T) {
 			var got map[string]any
 			if err := json.Unmarshal(text(t, d.ForPerson()), &got); err != nil || q.JSON != nil && !reflect.DeepEqual(got, q.JSON) {
 				t.Errorf("%v, want %v", got, q.JSON)
+			}
+			if got := d.Challenge(nil); got != q.Challenge {
+				t.Errorf("%s, want %s", got, q.Challenge)
 			}
 			var want []string
 			if q.Logs != "" {
@@ -404,7 +461,7 @@ func TestWhatItTellsIdp(t *testing.T) {
 		asked := func() string { return there.Said("/permissions/bundle").Encode() }
 		until(t, asked, func() bool {
 			version, more, _ := strings.Cut(at, "&")
-			return asked() == strings.TrimSuffix("have="+version+"&mode=compare&reads=1&wait=25&"+more, "&")
+			return asked() == strings.TrimSuffix("have="+version+"&mode=compare&reads=2&wait=25&"+more, "&")
 		})
 	}
 	has("1.1")

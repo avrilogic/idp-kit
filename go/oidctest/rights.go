@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"code.jeanavril.com/jean/idp-kit/go/guard"
@@ -164,11 +165,15 @@ func (p *Provider) bundle(w http.ResponseWriter, r *http.Request) {
 			}
 			return wrong, nil
 		}
-		known = true // what a program signed is good for one look
+		if !known {
+			known = true // what a program signed is good for one look
+			p.machines.used = append(p.machines.used, strings.Fields(r.PostFormValue("used"))...)
+		}
 		if p.given.manifest == nil {
 			return &reply{status: http.StatusNotFound, body: map[string]string{"error": "no manifest is accepted yet"}}, nil
 		}
-		bundle := p.rights()
+		reads, _ := strconv.Atoi(r.PostFormValue("reads"))
+		bundle := p.rights(reads)
 		epoch, _ := json.Marshal(bundle["epoch"])
 		version, _ := json.Marshal(bundle["version"])
 		at := string(epoch) + "." + string(version)
@@ -197,7 +202,7 @@ func (p *Provider) bundle(w http.ResponseWriter, r *http.Request) {
 }
 
 // rights are what the manifest says, with whom the test let in.
-func (p *Provider) rights() map[string]any {
+func (p *Provider) rights(reads int) map[string]any {
 	r := p.given.manifest.Rights()
 	level := map[rights.Level]string{rights.LevelRead: "read", rights.LevelChange: "change", rights.LevelManage: "manage"}
 	actions, roles, things, people := map[string]any{}, map[string][]string{}, map[string][]string{}, map[string]any{}
@@ -232,6 +237,9 @@ func (p *Provider) rights() map[string]any {
 		"fresh": map[string]int{"manage": 900, "other": 86400}, "help": []string{"Ada"},
 		"actions": actions, "things": things, "roles": roles, "everyone": append([]string{}, r.Everyone...),
 		"people": people, "rules": []any{},
+	}
+	if reads >= 2 && !p.switches.Format1 {
+		bundle["format"], bundle["keys"] = 2, p.machines.wire()
 	}
 	p.change(bundle, p.switches.Rights)
 	return bundle

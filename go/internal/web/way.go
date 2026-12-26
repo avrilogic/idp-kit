@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 )
 
 const jwtBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
@@ -177,6 +178,24 @@ func (w *Ways) Now() *Way {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.way
+}
+
+// later is how much more time has passed for whoever asks idp at an address.
+var later sync.Map
+
+// Later is for tests that let hours pass: the idp for tests says it.
+func Later(at string, d time.Duration) { later.Store(at, d) }
+
+// Clock is the one on the wall, in seconds since 1970, by which whatever idp
+// said on this way grows old.
+func (w *Ways) Clock() int64 {
+	now := time.Now()
+	if way := w.Now(); way != nil {
+		passed, _ := later.Load(way.At)
+		more, _ := passed.(time.Duration)
+		now = now.Add(more)
+	}
+	return now.Unix()
 }
 
 // Set changes it.

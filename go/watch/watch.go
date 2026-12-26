@@ -157,7 +157,7 @@ type times struct {
 	clock   func() int64
 }
 
-var usual = times{confirm: 5 * time.Second, clock: func() int64 { return time.Now().Unix() }}
+var usual = times{confirm: 5 * time.Second}
 
 const (
 	// While a callback waits, it looks into the store so often: another process
@@ -215,6 +215,9 @@ func start(ctx context.Context, s Settings, program Program, store idpkit.KeySto
 func by(ctx context.Context, ways *web.Ways, program Program, store idpkit.KeyStore, log *slog.Logger, t times) (*Watch, error) {
 	if log == nil {
 		log = slog.Default()
+	}
+	if t.clock == nil {
+		t.clock = ways.Clock
 	}
 	kept, err := newKeeper(ctx, store, log)
 	if err != nil {

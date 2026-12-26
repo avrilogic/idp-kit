@@ -41,13 +41,17 @@ type Store interface {
 
 type link struct {
 	*Guard
-	ways *web.Ways
 	// way is the one that is used.
 	way   *web.Way
 	store Store
 	// text holds the rights as they came, kept is when this was kept.
 	text []byte
 	kept int64
+	// whole: ask for the rights also if they are the same. Ours are of an idp
+	// that knew no keys, or of a kit, and idp counts keys in its versions.
+	whole bool
+	// hurried is when somebody last did not want to wait for the next question.
+	hurried time.Time
 	// said is what was logged last about the manifest.
 	said string
 }
@@ -97,7 +101,7 @@ func (l *link) takeWhatWasKept(ctx context.Context) error {
 	l.mu.Lock()
 	l.bundle, l.heard = bundle, *kept.Heard
 	l.mu.Unlock()
-	l.text, l.kept = kept.Bundle, *kept.Heard
+	l.text, l.kept, l.whole = kept.Bundle, *kept.Heard, true
 	return nil
 }
 
@@ -121,12 +125,27 @@ func (l *link) run(ctx context.Context) {
 		if !sent {
 			most = time.Second
 		}
-		news, err := l.fetch(ctx, most)
+		round := l.next.Load()
+		wanted := round.isWanted()
+		if wanted {
+			// One a second for all together.
+			sleep(ctx, time.Until(l.hurried.Add(apart)), nil, nil)
+			l.hurried, most = time.Now(), 0
+			l.next.Store(newRound())
+		}
+		news, err := l.fetch(ctx, most, round)
 		if ctx.Err() != nil {
 			return
 		}
+		if wanted {
+			round.answer(err == nil)
+		}
+		if errors.Is(err, errHurry) {
+			continue
+		}
 		if err != nil {
 			failed++
+			l.whole = true // it may be another idp that comes back
 			l.troubled(err.Error())
 			l.pause(ctx, failed)
 			continue
@@ -134,7 +153,7 @@ func (l *link) run(ctx context.Context) {
 		failed = 0
 		l.troubled("")
 		if !news {
-			sleep(ctx, apart, nil)
+			sleep(ctx, apart, nil, l.next.Load().wanted)
 		}
 	}
 }
@@ -155,13 +174,14 @@ func (l *link) troubled(now string) {
 	}
 }
 
-// sleep ends early when ctx does, or when somebody wants a look.
-func sleep(ctx context.Context, d time.Duration, look <-chan struct{}) {
+// sleep ends early when ctx does, when somebody wants a look, or is in a hurry.
+func sleep(ctx context.Context, d time.Duration, look, hurry <-chan struct{}) {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
 	case <-look:
+	case <-hurry:
 	case <-ctx.Done():
 	}
 }
@@ -174,8 +194,8 @@ func (l *link) pause(ctx context.Context, failed int) {
 	// Somebody whom the copy does not know makes it shorter, but does not take it
 	// away.
 	first := min(pause, apart)
-	sleep(ctx, first, nil)
-	sleep(ctx, pause-first, l.look)
+	sleep(ctx, first, nil, nil)
+	sleep(ctx, pause-first, l.look, l.next.Load().wanted)
 }
 
 func (l *link) ask(ctx context.Context, path string, form url.Values, patience time.Duration, most int64) (web.Answer, error) {
@@ -209,23 +229,50 @@ func (l *link) introduce(ctx context.Context) bool {
 	return done
 }
 
+// errHurry: somebody could not wait for the end of the question.
+var errHurry = errors.New("somebody is in a hurry")
+
 // fetch asks for the rights. True: there were newer ones. False: ours are the
-// newest.
-func (l *link) fetch(ctx context.Context, most time.Duration) (bool, error) {
-	form := url.Values{"wait": {strconv.Itoa(int(most / time.Second))}, "mode": {string(l.mode)}, "reads": {"1"}}
+// newest. If it may wait, it breaks off when somebody wants the round.
+func (l *link) fetch(ctx context.Context, most time.Duration, round *round) (news bool, err error) {
+	form := url.Values{"wait": {strconv.Itoa(int(most / time.Second))}, "mode": {string(l.mode)}, "reads": {"2"}}
 	own, have := l.Bundle(), "none"
-	if own != nil {
+	if own != nil && (own.Format != 1 || !l.whole) {
 		have = own.At.String()
 		form.Set("have", have)
 	}
 	if l.knowsWhere.Load() {
 		form.Set("where", "known")
 	}
-	answer, err := l.ask(ctx, "bundle", form, most+web.Patience, maxBundle)
+	// Twice is better than never.
+	used := l.takeUsed()
+	defer func() {
+		if err != nil {
+			l.use(used...)
+		}
+	}()
+	if len(used) > 0 {
+		form.Set("used", strings.Join(used, " "))
+	}
+	asking, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if most > 0 {
+		go func() {
+			select {
+			case <-round.wanted:
+				cancel()
+			case <-asking.Done():
+			}
+		}()
+	}
+	answer, err := l.ask(asking, "bundle", form, most+web.Patience, maxBundle)
 	if err != nil {
+		if most > 0 && round.isWanted() {
+			err = errHurry
+		}
 		return false, err
 	}
-	heard := clock()
+	heard := l.clock()
 	switch answer.Status {
 	case http.StatusOK:
 		bundle, err := rights.Read(answer.Body)
@@ -246,6 +293,7 @@ func (l *link) fetch(ctx context.Context, most time.Duration) (bool, error) {
 		l.mu.Lock()
 		l.bundle, l.heard = bundle, heard
 		l.mu.Unlock()
+		l.whole = false
 		news := own == nil || own.At != bundle.At
 		if news {
 			l.log.Info("rights " + bundle.At.String() + " are here")

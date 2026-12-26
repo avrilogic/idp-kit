@@ -50,6 +50,18 @@ if refusal := answer.ForPerson(); refusal != nil {
 
 `guard.With(ctx, idp, manifest, mode, log, store)` follows a connection by one line; `guard.WithoutIdp(manifest, log)` is the same without idp.
 
+Agents and scripts come with keys of idp ([how](../docu/use.md#keys-of-agents-and-scripts)); ask for them first:
+
+```go
+machine, refused := g.Machine(ctx, r.Header.Get("Authorization")) // both nil: no key, look for the session
+if refused != nil {
+	// Status is 401, with guard.Challenge(refused, nil) as WWW-Authenticate, or 503.
+	http.Error(w, "", refused.Status())
+	return
+}
+account := guard.Account{ID: "7", Machine: machine} // the account of machine.Sub
+```
+
 Signed in means signed in at idp ([how](../docu/use.md#confirmed-a-second-leg-and-out-means-out)): `watch.With(ctx, idp, watch.Program{}, store, log)`, then `w.Confirm(ctx, trip, person)` in the callback and `w.Session(ctx, person.Session)` at each request.
 
 For accounts that idp keeps ([how](../docu/use.md#accounts-that-idp-keeps)), the program's own page can take the password, `provider.SignInHere(ctx, idpkit.Typing{…})`, and change it, `provider.ChangePassword(ctx, idpkit.Change{…})`. `idpkit.ToMove(…)` and `idpkit.ToSeparate(subject)` are wishes for `Begin`.

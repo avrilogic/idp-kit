@@ -259,15 +259,7 @@ impl Watch {
         log: Log,
     ) -> Result<Watch, Wrong> {
         let program = Box::new(program);
-        Watch::by(
-            idp.ways(),
-            log,
-            program,
-            store,
-            CONFIRM,
-            Box::new(web::clock),
-        )
-        .await
+        Watch::by(idp.ways(), log, program, store, CONFIRM, None).await
     }
 
     /// The same for a program whose settings somebody carried to it.
@@ -281,7 +273,7 @@ impl Watch {
         store: impl KeyStore,
     ) -> Result<Watch, Wrong> {
         let program = Box::new(program);
-        Watch::fixed(settings, program, store, CONFIRM, Box::new(web::clock)).await
+        Watch::fixed(settings, program, store, CONFIRM, None).await
     }
 
     async fn fixed(
@@ -289,7 +281,7 @@ impl Watch {
         program: Box<dyn Says>,
         store: impl KeyStore,
         confirm: Duration,
-        clock: Clock,
+        clock: Option<Clock>,
     ) -> Result<Watch, Wrong> {
         let Settings {
             issuer,
@@ -311,8 +303,12 @@ impl Watch {
         program: Box<dyn Says>,
         store: impl KeyStore,
         confirm: Duration,
-        clock: Clock,
+        clock: Option<Clock>,
     ) -> Result<Watch, Wrong> {
+        let clock = clock.unwrap_or_else(|| {
+            let ways = ways.clone();
+            Box::new(move || web::clock_on(&ways))
+        });
         let inner = Arc::new(Inner {
             kept: Keeper::new(store, log).await.map_err(Wrong)?,
             program,

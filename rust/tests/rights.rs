@@ -109,15 +109,34 @@ fn the_other_questions_agree() {
 /// What this kit does not know is refused, not left out.
 #[test]
 fn strange_bundles() {
-    let text = read("rights").bundle.get().to_owned();
+    let hash = "89e7c0707c533c4234129f9c2c12b0ec09f9d2f76effe92fe4cd8ecaf3d5c5f3";
+    let old = read("rights").bundle.get().to_owned();
+    let keys = r#""format": 2, "keys": {"k1": {"sub": "ada", "name": "claude", "agent": true, "until": 7, "actions": ["a"], "secrets": [{"hash": "HASH", "until": 8}]}}"#;
+    let text = old.replacen("\"format\": 1", &keys.replace("HASH", hash), 1);
     let changed = |from: &str, to: &str| {
         assert!(text.contains(from), "{from}");
         Bundle::read(text.replacen(from, to, 1).as_bytes())
     };
-    assert!(changed("\"format\": 1", "\"format\": 1").is_ok());
+    let bundle = changed("\"format\": 2", "\"format\": 2").unwrap();
+    let key = &bundle.issued["k1"];
+    assert_eq!((bundle.format, &*key.sub, key.agent), (2, "ada", true));
+    assert_eq!((key.until, key.secrets[0].until), (Some(7), Some(8)));
+    assert_eq!(key.secrets[0].hash[0], 0x89);
+    let bundle = Bundle::read(old.as_bytes()).unwrap();
+    assert!(bundle.format == 1 && bundle.issued.is_empty());
     for (from, to) in [
-        ("\"format\": 1", "\"format\": 2"),
-        ("\"format\": 1", "\"format\": 1, \"news\": 1"),
+        ("\"format\": 2", "\"format\": 1"),
+        ("\"format\": 2", "\"format\": 3"),
+        ("\"keys\"", "\"kyes\""),
+        ("\"sub\": \"ada\", ", ""),
+        ("\"name\": \"claude\", ", ""),
+        ("\"agent\": true, ", ""),
+        ("\"actions\": [\"a\"], ", ""),
+        ("\"until\": 7", "\"since\": 7"),
+        ("\"until\": 8", "\"since\": 8"),
+        (hash, &hash[2..]),
+        (&hash[..2], "zz"),
+        ("\"format\": 2", "\"format\": 2, \"news\": 1"),
         ("\"level\": \"read\"", "\"level\": \"look\""),
         ("\"proof\": \"again\"", "\"proof\": \"blood\""),
         ("\"person_only\"", "\"person_onyl\""),
