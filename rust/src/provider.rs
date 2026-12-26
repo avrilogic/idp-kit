@@ -17,8 +17,9 @@ use tokio::time::Instant;
 use url::{Url, form_urlencoded};
 
 use crate::key::random;
+use crate::rights::Needed;
 use crate::web::{self, Login, Way, clean, safe};
-use crate::{Kind, Person, Refusal, Settings, Trip, Wish, Wrong, token};
+use crate::{Kind, Person, Proves, Refusal, Settings, Trip, Wish, Wrong, token};
 
 /// Bytes of one answer.
 const MAX_ANSWER: usize = 1 << 20;
@@ -27,6 +28,10 @@ const KEPT: Duration = Duration::from_secs(60 * 60);
 /// A provider that did not answer is not asked again before: else everybody who
 /// tries waits out the time behind the one before.
 const FAILED: Duration = Duration::from_secs(10);
+/// Whoever signed in there within so many seconds has done it again already.
+/// Less than what the guard calls lately: there has to be time left to do what
+/// it was for.
+const ANEW: &str = "300";
 /// A key we do not know fetches the keys anew, but not more often than this.
 const KEYS_APART: Duration = Duration::from_secs(30);
 
@@ -134,10 +139,41 @@ impl Provider {
     /// Where to send the browser, and what to keep until it is back.
     pub async fn begin(&self, wish: Wish) -> Result<(String, Trip), Refusal> {
         let about = self.about().await?;
+        let more = about.prompt(wish).map(|prompt| ("prompt", prompt));
+        self.go(&about, more.as_slice(), None).await
+    }
+
+    /// The same for somebody who is signed in here and has to show once more
+    /// that it is them: what [`Answer::Needs`](crate::guard::Answer) says. Only
+    /// `subject` can come back from this trip, and only having signed in there
+    /// like this. Then put [`Person::signed_in`] into the session **that began
+    /// it**; nothing else about the session changes.
+    pub async fn prove(&self, needed: Needed, subject: &str) -> Result<(String, Trip), Refusal> {
+        let about = self.about().await?;
+        let mut more = vec![("max_age", ANEW)];
+        match needed {
+            Needed::Again => {}
+            Needed::SecondFactor => more.push(("acr_values", "2")),
+            Needed::Passkey => more.push(("acr_values", "phr")),
+        }
+        let proves = Proves {
+            subject: subject.to_owned(),
+            needed: needed.word().to_owned(),
+        };
+        self.go(&about, &more, Some(proves)).await
+    }
+
+    async fn go(
+        &self,
+        about: &About,
+        more: &[(&'static str, &str)],
+        proves: Option<Proves>,
+    ) -> Result<(String, Trip), Refusal> {
         let trip = Trip {
             state: random(),
             nonce: random(),
             verifier: random(),
+            proves,
         };
         let mut page = Url::parse(&about.authorization_endpoint).or_else(|e| {
             refuse(
@@ -155,7 +191,7 @@ impl Provider {
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
         ];
-        asked.extend(about.prompt(wish).map(|prompt| ("prompt", prompt)));
+        asked.extend(more);
         let pushed = match &about.pushed_authorization_request_endpoint {
             Some(address) if self.way.signs() => Some(self.push(address, &asked).await?),
             _ => None,
@@ -229,14 +265,18 @@ impl Provider {
         let raw = self.redeem(&about, &code, trip).await?;
         let header = token::header(&raw)?;
         let keys = self.keys(&about, &header).await?;
-        token::read(
+        let person = token::read(
             &raw,
             &header,
             &keys,
             &about.issuer,
             &self.way.id,
             &trip.nonce,
-        )
+        )?;
+        if let Some(proves) = &trip.proves {
+            proves.hold(&person)?;
+        }
+        Ok(person)
     }
 
     /// The code for an ID token.
@@ -389,6 +429,28 @@ impl Provider {
             Ok(request) => self.call(request).await,
             Err(e) => refuse(Kind::Unavailable, e),
         }
+    }
+}
+
+impl Proves {
+    /// The provider may not have done what it was asked for.
+    fn hold(&self, person: &Person) -> Result<(), Refusal> {
+        if self.subject.is_empty() || person.subject != self.subject {
+            return refuse(Kind::SomebodyElse, "somebody else came back");
+        }
+        let needed = self.needed.parse::<Needed>();
+        let needed = needed.or_else(|e| refuse(Kind::Invalid, format!("the trip: {e}")))?;
+        let now = person.signed_in.now(None);
+        if needed.is_met(&now) {
+            return Ok(());
+        }
+        let ago = now.signed_in.map(|s| format!("{s} s ago"));
+        let ago = ago.as_deref().unwrap_or("not said when");
+        let (needed, strength) = (needed.word(), &person.signed_in.strength);
+        refuse(
+            Kind::NotEnough,
+            format!("asked for {needed}; signed in {ago}, with {strength:?}"),
+        )
     }
 }
 

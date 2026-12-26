@@ -43,19 +43,19 @@ mod manifest;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tokio::sync::Notify;
 
-pub use crate::rights::{Answer, Key, Now, Thing};
+pub use crate::rights::{Answer, Key, Needed, Now, Thing};
 pub use crate::{Line, Log};
 pub use link::{Store, StoreError};
 pub use manifest::Manifest;
 
-use crate::rights::{At, Bundle, By, Grant, Needed, Reason, Rights, Who};
-use crate::web::clean;
+use crate::rights::{At, Bundle, By, Grant, Reason, Rights, Who};
+use crate::web::{clean, clock};
 use crate::{Idp, Secret, Wrong};
 
 /// Who decides.
@@ -180,6 +180,9 @@ struct Inner {
     logged: Mutex<(i64, HashSet<(String, String)>)>,
     /// Somebody is not in the copy: maybe there is a newer one.
     look: Notify,
+    /// The program has said where somebody is. idp shows it to whoever writes a
+    /// rule about networks.
+    knows_where: AtomicBool,
 }
 
 #[derive(Default)]
@@ -193,11 +196,6 @@ struct Held {
 
 /// Two looks at the same clock. A little back is the clock being set right.
 const CLOCK: i64 = 60;
-
-fn clock() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |d| d.as_secs().try_into().unwrap_or(i64::MAX))
-}
 
 impl Guard {
     /// Without idp: the roles of the program's own database decide.
@@ -262,8 +260,15 @@ impl Guard {
     ///
     /// `thing` is what it is done to, and then what that lies in, nearest first;
     /// empty: the whole program. Of `now`, the guard fills in `time` and `heard`
-    /// itself.
+    /// itself; the rest is [`SignedIn::now`](crate::SignedIn::now).
+    ///
+    /// `from` is the address of the person, not of a proxy in between. A program
+    /// that is not sure leaves it out: then no network is met, and nobody gets
+    /// more by it.
     pub fn check(&self, who: &Account<'_>, action: &str, thing: &[Thing], now: &Now) -> Decision {
+        if now.from.is_some() {
+            self.inner.knows_where.store(true, Ordering::Relaxed);
+        }
         let ask = Ask {
             who,
             action,
@@ -338,6 +343,7 @@ impl Inner {
             held: RwLock::default(),
             logged: Mutex::default(),
             look: Notify::new(),
+            knows_where: AtomicBool::new(false),
         })
     }
 
@@ -549,13 +555,8 @@ fn said(answer: &Answer) -> String {
     match answer {
         Answer::Yes(By::Grant(id) | By::Everyone(id)) => format!("yes:{}", clean(id)),
         Answer::Needs { factor, rule } => {
-            let factor = match factor {
-                Needed::Again => "again",
-                Needed::SecondFactor => "second_factor",
-                Needed::Passkey => "passkey",
-            };
             let rule = rule.as_ref().map(|r| format!(":{}", clean(r)));
-            format!("needs:{factor}{}", rule.unwrap_or_default())
+            format!("needs:{}{}", factor.word(), rule.unwrap_or_default())
         }
         Answer::No(reason) => match reason {
             Reason::Away => "no:away".into(),

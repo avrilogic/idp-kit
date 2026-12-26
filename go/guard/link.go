@@ -239,6 +239,9 @@ func (l *link) fetch(ctx context.Context, most time.Duration) (bool, error) {
 		have = own.At.String()
 		form.Set("have", have)
 	}
+	if l.knowsWhere.Load() {
+		form.Set("where", "known")
+	}
 	answer, err := l.ask(ctx, "bundle", form, most+web.Patience, maxBundle)
 	if err != nil {
 		return false, err

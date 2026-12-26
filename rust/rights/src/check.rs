@@ -257,14 +257,11 @@ impl Rights {
             return Some(Answer::No(no));
         }
         if let Some(proof) = self.actions.get(action).and_then(|a| a.proof) {
-            let lately = Condition::Within(LATELY).is_met(&now);
-            let (met, needed) = match proof {
-                Proof::Again => (lately, Needed::Again),
-                Proof::SecondFactor => {
-                    let second = Condition::With(Factor::SecondFactor).is_met(&now);
-                    (lately && second, Needed::SecondFactor)
-                }
+            let needed = match proof {
+                Proof::Again => Needed::Again,
+                Proof::SecondFactor => Needed::SecondFactor,
             };
+            let met = needed.is_met(&now);
             tell(Step::Proof(proof, met));
             if !met && who.key.is_some() {
                 return Some(Answer::No(Reason::Proof));
@@ -309,6 +306,19 @@ impl Rights {
                         None => lies_in.is_empty(),
                     }
             })
+    }
+}
+
+impl Needed {
+    /// Whether somebody has signed in like this, and lately.
+    #[must_use]
+    pub fn is_met(self, now: &Now) -> bool {
+        let enough = match self {
+            Needed::Again => true,
+            Needed::SecondFactor => Condition::With(Factor::SecondFactor).is_met(now),
+            Needed::Passkey => Condition::With(Factor::Passkey).is_met(now),
+        };
+        enough && Condition::Within(LATELY).is_met(now)
     }
 }
 

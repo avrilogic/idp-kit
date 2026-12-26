@@ -100,6 +100,8 @@ func (t *token) read(keys []jose.JSONWebKey, issuer, clientID, nonce string, now
 		return invalid("it names nobody")
 	}
 	who := Person{Issuer: issuer, Subject: text("sub"), Name: web.Clean(text("name"))}
+	since, _ := c["auth_time"].(float64)
+	who.SignedIn = SignedIn{At: int64(since), Strength: web.Clean(text("acr"))}
 	if who.Name == "" {
 		who.Name = web.Clean(text("preferred_username"))
 	}

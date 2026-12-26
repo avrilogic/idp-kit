@@ -302,6 +302,28 @@ pub enum Needed {
     Passkey,
 }
 
+impl Needed {
+    /// For a log or an address: `again`, `second_factor` or `passkey`.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Needed::Again => "again",
+            Needed::SecondFactor => "second_factor",
+            Needed::Passkey => "passkey",
+        }
+    }
+}
+
+impl std::str::FromStr for Needed {
+    type Err = String;
+
+    fn from_str(word: &str) -> Result<Needed, String> {
+        let all = [Needed::Again, Needed::SecondFactor, Needed::Passkey];
+        let found = all.into_iter().find(|n| n.word() == word);
+        found.ok_or_else(|| "again, second_factor or passkey".to_owned())
+    }
+}
+
 /// By what somebody may do something.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum By {

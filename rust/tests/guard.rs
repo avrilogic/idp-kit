@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use idp_kit::SignedIn;
 use idp_kit::guard::{Account, Guard, Key, Log, Manifest, Mode, Now, Store, StoreError, Thing};
 use idp_kit::rights::Factor;
 use idp_kit::testing::{Switches, TestProvider};
@@ -367,6 +368,15 @@ async fn what_it_tells_idp() {
     let form = asked();
     let told = ["have", "wait", "mode", "reads"].map(|name| form[name].as_str());
     assert_eq!(told, ["1.1", "25", "compare", "1"]);
+    // Only what it does: an address was never passed.
+    let bob = Account {
+        sub: Some("bob"),
+        ..Account::default()
+    };
+    let _ = guard.check(&bob, "page.edit", &[], &Now::default());
+    assert_eq!(asked().get("where"), None);
+    let now = SignedIn::default().now("192.0.2.7".parse().ok());
+    let _ = guard.check(&bob, "page.edit", &[], &now);
 
     // It is told while it waits, and not at the next question.
     let start = Instant::now();
@@ -376,6 +386,7 @@ async fn what_it_tells_idp() {
 
     // Once it is gone, nobody asks any more.
     until(|| "it does not ask".into(), || asked()["have"] == "1.2").await;
+    assert_eq!(asked()["where"], "known");
     drop(guard);
     let before = there.asked("/permissions/bundle");
     there.give("bob", &[]);

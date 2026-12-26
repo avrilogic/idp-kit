@@ -1,7 +1,7 @@
 //! How the kit talks to the provider.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{self, HeaderMap};
 use reqwest::{Certificate, Client, ClientBuilder, RequestBuilder, StatusCode};
@@ -16,6 +16,12 @@ const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer
 
 /// For one answer.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
+
+/// By the clock on the wall, in seconds since 1970.
+pub(crate) fn clock() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs().try_into().unwrap_or(i64::MAX))
+}
 
 /// A foreign text as one short line.
 pub(crate) fn clean(s: &str) -> String {

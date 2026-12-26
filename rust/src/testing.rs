@@ -433,6 +433,9 @@ async fn token(State(shared): State<Common>, headers: HeaderMap, body: String) -
         "nonce": began["nonce"],
         "iat": now(),
         "exp": now() + 120,
+        "auth_time": now(),
+        // Whoever comes signs in as strongly as is asked for.
+        "acr": began.get("acr_values").map_or("1", String::as_str),
         "email": "ada@example.org",
         "email_verified": true,
         "name": "Ada",

@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rand::RngExt;
@@ -10,10 +11,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::{Inner, Settings, clock};
+use super::{Inner, Settings};
 use crate::Wrong;
 use crate::rights::Bundle;
-use crate::web::{self, Answer, Login, PATIENCE, Way, clean, refused};
+use crate::web::{self, Answer, Login, PATIENCE, Way, clean, clock, refused};
 
 /// So long idp may wait for something new, in seconds.
 const WAIT: u64 = 25;
@@ -253,6 +254,9 @@ impl<S: Store> Link<S> {
             ("reads", "1"),
         ];
         form.extend(have.as_deref().map(|at| ("have", at)));
+        if self.inner.knows_where.load(Ordering::Relaxed) {
+            form.push(("where", "known"));
+        }
         let time = Duration::from_secs(wait) + PATIENCE;
         let answer = self.ask("bundle", &form, time).await?;
         let heard = clock();

@@ -1,10 +1,12 @@
 //! The cases of `cases/`, which the Go module passes as well.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::time::Duration;
 
+use idp_kit::rights::Factor;
 use idp_kit::testing::{Switches, TestProvider};
-use idp_kit::{Kind, Person, Provider, Refusal, Settings, Wish, own_path};
+use idp_kit::{Kind, Person, Provider, Refusal, Settings, Trip, Wish, own_path};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -40,6 +42,8 @@ fn outcome(result: &Result<Person, Refusal>) -> &'static str {
             Kind::Cancelled => "cancelled",
             Kind::Unavailable => "unavailable",
             Kind::Invalid => "invalid",
+            Kind::SomebodyElse => "somebody_else",
+            Kind::NotEnough => "not_enough",
         },
     }
 }
@@ -128,6 +132,56 @@ async fn people() {
         };
         assert_eq!(named, case.person, "{}", case.name);
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proving {
+    name: String,
+    needed: String,
+    #[serde(default)]
+    switches: Switches,
+    asks: Option<BTreeMap<String, String>>,
+    want: String,
+    with: Option<String>,
+}
+
+#[tokio::test]
+async fn proving() {
+    for case in cases::<Proving>("proving") {
+        let there = TestProvider::start().await;
+        there.set(case.switches);
+        let provider = Provider::new(there.settings(BACK)).unwrap();
+        let needed = case.needed.parse().unwrap();
+        let (address, trip) = provider.prove(needed, "sub-1").await.unwrap();
+        if let Some(asks) = case.asks {
+            let address = url::Url::parse(&address).unwrap();
+            let sent = address.query_pairs().into_owned();
+            let own = ["prompt", "max_age", "acr_values"];
+            let sent = sent.filter(|(name, _)| own.contains(&name.as_str()));
+            assert_eq!(sent.collect::<BTreeMap<_, _>>(), asks, "{}", case.name);
+        }
+        // As it comes out of the program's store.
+        let trip = serde_json::to_string(&trip).unwrap();
+        let trip = serde_json::from_str(&trip).unwrap();
+        let query = there.visit(&address).await;
+        let result = provider.finish(&trip, &query).await;
+        let name = format!("{}: {result:?}", case.name);
+        assert_eq!(outcome(&result), case.want, "{name}");
+        let Ok(person) = result else { continue };
+        let now = person.signed_in.now("192.0.2.7".parse().ok());
+        assert!(needed.is_met(&now) && now.from.is_some(), "{name}");
+        let with = match now.with {
+            None => "",
+            Some(Factor::Password) => "password",
+            Some(Factor::SecondFactor) => "second_factor",
+            Some(Factor::Passkey) => "passkey",
+        };
+        assert_eq!(Some(with), case.with.as_deref(), "{name}");
+    }
+    // A trip that was kept before there was anything to prove.
+    let old: Trip = serde_json::from_str(r#"{"state":"a","nonce":"b","verifier":"c"}"#).unwrap();
+    assert!(old.proves.is_none());
 }
 
 #[derive(Deserialize)]

@@ -13,6 +13,7 @@
 package oidctest
 
 import (
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/hmac"
@@ -334,8 +335,11 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().Unix()
+	// Whoever comes signs in as strongly as is asked for.
+	strength := cmp.Or(began.Get("acr_values"), "1")
 	claims := map[string]any{
 		"iss": p.issuer, "sub": "sub-1", "aud": ClientID, "nonce": began.Get("nonce"), "iat": now, "exp": now + 120,
+		"auth_time": now, "acr": strength,
 		"email": "ada@example.org", "email_verified": true, "name": "Ada",
 	}
 	p.change(claims, p.switches.Claims)

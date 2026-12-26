@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	idpkit "code.jeanavril.com/jean/idp-kit/go"
 	"code.jeanavril.com/jean/idp-kit/go/oidctest"
+	"code.jeanavril.com/jean/idp-kit/go/rights"
 )
 
 // The cases of cases/, which the Rust crate passes as well.
@@ -109,6 +112,57 @@ func TestPeople(t *testing.T) {
 		}
 		if who.Subject != c.Person.Subject || who.Email != c.Person.Email || who.Name != c.Person.Name {
 			t.Errorf("%s: %+v, want %+v", c.Name, who, c.Person)
+		}
+	}
+}
+
+func TestProving(t *testing.T) {
+	names := map[rights.Factor]string{rights.Password: "password", rights.SecondFactor: "second_factor", rights.Passkey: "passkey"}
+	for _, c := range cases[struct {
+		Name, Needed string
+		Switches     oidctest.Switches
+		Asks         map[string]string
+		Want, With   string
+	}](t, "proving") {
+		there := oidctest.New()
+		there.Set(c.Switches)
+		p, err := idpkit.New(there.Settings(back))
+		if err != nil {
+			t.Fatal(err)
+		}
+		needed, err := rights.ParseNeed(c.Needed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		address, trip, err := p.Prove(t.Context(), needed, "sub-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := url.Parse(address)
+		sent := map[string]string{}
+		for _, name := range []string{"prompt", "max_age", "acr_values"} {
+			if u.Query().Has(name) {
+				sent[name] = u.Query().Get(name)
+			}
+		}
+		if c.Asks != nil && !maps.Equal(sent, c.Asks) {
+			t.Errorf("%s: asks %v, want %v", c.Name, sent, c.Asks)
+		}
+		// As it comes out of the program's store.
+		kept, _ := json.Marshal(trip)
+		trip = idpkit.Trip{}
+		if err := json.Unmarshal(kept, &trip); err != nil {
+			t.Fatal(err)
+		}
+		who, err := p.Finish(t.Context(), trip, there.Visit(address))
+		there.Close()
+		check(t, c.Name, err, c.Want)
+		if err != nil {
+			continue
+		}
+		now := who.SignedIn.Now(netip.MustParseAddr("192.0.2.7"))
+		if !needed.Met(now) || !now.From.IsValid() || names[now.With] != c.With {
+			t.Errorf("%s: %+v, want %q", c.Name, now, c.With)
 		}
 	}
 }

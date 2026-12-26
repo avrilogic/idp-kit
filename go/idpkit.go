@@ -24,8 +24,12 @@ package idpkit
 import (
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strings"
+	"time"
 	"unicode"
+
+	"code.jeanavril.com/jean/idp-kit/go/rights"
 )
 
 // Settings say where the provider is and who the service is there.
@@ -76,6 +80,16 @@ type Trip struct {
 	Nonce string `json:"nonce"`
 	// Verifier proves that whoever redeems the code also began.
 	Verifier string `json:"verifier"`
+	// Proves: of [Provider.Prove]. Nil: whoever comes back does.
+	Proves *Proves `json:"proves,omitempty"`
+}
+
+// Proves is who has to come back from a Trip, and what they have to show there.
+type Proves struct {
+	// Subject is the person at the provider.
+	Subject string `json:"subject"`
+	// Needed is "again", "second_factor" or "passkey".
+	Needed string `json:"needed"`
 }
 
 // Format prints nothing of it.
@@ -95,6 +109,36 @@ type Person struct {
 	Email string
 	// Name is for showing, and may be empty.
 	Name string
+	// SignedIn: keep it with the session, the guard asks for it.
+	SignedIn SignedIn
+}
+
+// SignedIn is when and with what somebody signed in at the provider.
+type SignedIn struct {
+	// At is in seconds since 1970; 0: the provider does not say.
+	At int64 `json:"at"`
+	// Strength is the acr of the token: at idp "1", "2" or "phr". Empty: the
+	// provider does not say.
+	Strength string `json:"strength"`
+}
+
+// Now is for guard.Check, with the address of whoever asks. The zero one: it is
+// not known for sure.
+func (s SignedIn) Now(from netip.Addr) rights.Now {
+	now := rights.Now{From: from}
+	if s.At != 0 {
+		ago := time.Now().Unix() - s.At
+		now.SignedIn = &ago
+	}
+	switch s.Strength {
+	case "1":
+		now.With = rights.Password
+	case "2":
+		now.With = rights.SecondFactor
+	case "phr":
+		now.With = rights.Passkey
+	}
+	return now
 }
 
 // Refusal: nobody is signed in. Every error of Begin and Finish is one.
@@ -117,6 +161,12 @@ const (
 	Unavailable Kind = "unavailable"
 	// Invalid: the answer does not hold; begin anew.
 	Invalid Kind = "invalid"
+	// SomebodyElse: not who had to prove something. Nothing changes for the
+	// session.
+	SomebodyElse Kind = "somebody_else"
+	// NotEnough: they are who they had to be, but did not sign in as was asked
+	// for. They may have to add a passkey or an app there first.
+	NotEnough Kind = "not_enough"
 )
 
 func refuse(kind Kind, format string, args ...any) error {

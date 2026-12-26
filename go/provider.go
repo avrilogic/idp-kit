@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	"code.jeanavril.com/jean/idp-kit/go/internal/web"
+	"code.jeanavril.com/jean/idp-kit/go/rights"
 )
 
 const (
@@ -27,6 +29,10 @@ const (
 	// A provider that did not answer is not asked again before: else everybody
 	// who tries waits out the time behind the one before.
 	failedFor = 10 * time.Second
+	// anew: whoever signed in there within so many seconds has done it again
+	// already. Less than what the guard calls lately: there has to be time left
+	// to do what it was for.
+	anew = "300"
 	// A key we do not know fetches the keys anew, but not more often than this.
 	keysApart = 30 * time.Second
 )
@@ -115,20 +121,46 @@ func (p *Provider) Begin(ctx context.Context, wish Wish) (address string, trip T
 	if err != nil {
 		return "", Trip{}, err
 	}
+	more := url.Values{}
+	if prompt := a.prompt(wish); prompt != "" {
+		more.Set("prompt", prompt)
+	}
+	return p.leave(ctx, a, more, nil)
+}
+
+// Prove does the same for somebody who is signed in here and has to show once
+// more that it is them: what Answer.Needs of the guard says. Only subject can
+// come back from this trip, and only having signed in there like this. Then put
+// Person.SignedIn into the session that began it; nothing else about the session
+// changes.
+func (p *Provider) Prove(ctx context.Context, needed rights.Need, subject string) (address string, trip Trip, err error) {
+	a, err := p.describe(ctx)
+	if err != nil {
+		return "", Trip{}, err
+	}
+	more := url.Values{"max_age": {anew}}
+	switch needed {
+	case rights.WithSecondFactor:
+		more.Set("acr_values", "2")
+	case rights.WithPasskey:
+		more.Set("acr_values", "phr")
+	}
+	return p.leave(ctx, a, more, &Proves{Subject: subject, Needed: needed.String()})
+}
+
+func (p *Provider) leave(ctx context.Context, a *about, more url.Values, proves *Proves) (address string, trip Trip, err error) {
 	page, err := url.Parse(a.Authorize)
 	if err != nil {
 		return "", Trip{}, refuse(Unavailable, "%v", err)
 	}
-	trip = Trip{State: web.Random(), Nonce: web.Random(), Verifier: web.Random()}
+	trip = Trip{State: web.Random(), Nonce: web.Random(), Verifier: web.Random(), Proves: proves}
 	challenge := sha256.Sum256([]byte(trip.Verifier))
 	asked := url.Values{
 		"response_type": {"code"}, "redirect_uri": {p.redirect}, "scope": {"openid email profile"},
 		"state": {trip.State}, "nonce": {trip.Nonce},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
 	}
-	if prompt := a.prompt(wish); prompt != "" {
-		asked.Set("prompt", prompt)
-	}
+	maps.Copy(asked, more)
 	if p.way.Signs() && a.Push != "" {
 		reference, err := p.push(ctx, a.Push, asked)
 		if err != nil {
@@ -209,7 +241,34 @@ func (p *Provider) Finish(ctx context.Context, trip Trip, query string) (Person,
 	if err != nil {
 		return Person{}, err
 	}
-	return token.read(keys, a.Issuer, p.way.ID, trip.Nonce, time.Now())
+	who, err := token.read(keys, a.Issuer, p.way.ID, trip.Nonce, time.Now())
+	if err == nil && trip.Proves != nil {
+		err = trip.Proves.hold(who)
+	}
+	if err != nil {
+		return Person{}, err
+	}
+	return who, nil
+}
+
+// hold: the provider may not have done what it was asked for.
+func (p *Proves) hold(who Person) error {
+	if p.Subject == "" || who.Subject != p.Subject {
+		return refuse(SomebodyElse, "somebody else came back")
+	}
+	needed, err := rights.ParseNeed(p.Needed)
+	if err != nil {
+		return refuse(Invalid, "the trip: %v", err)
+	}
+	now := who.SignedIn.Now(netip.Addr{})
+	if needed.Met(now) {
+		return nil
+	}
+	ago := "not said when"
+	if now.SignedIn != nil {
+		ago = fmt.Sprintf("%d s ago", *now.SignedIn)
+	}
+	return refuse(NotEnough, "asked for %s; signed in %s, with %q", needed, ago, who.SignedIn.Strength)
 }
 
 // redeem exchanges the code for an ID token.

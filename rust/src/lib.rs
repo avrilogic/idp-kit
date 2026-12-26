@@ -42,6 +42,7 @@ mod token;
 mod web;
 
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -99,6 +100,19 @@ pub struct Trip {
     pub nonce: String,
     /// Proves that whoever redeems the code also began.
     pub verifier: String,
+    /// Who has to come back, and how: of [`Provider::prove`]. None: whoever
+    /// does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proves: Option<Proves>,
+}
+
+/// Who has to come back from a [`Trip`], and what they have to show there.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proves {
+    /// The person at the provider.
+    pub subject: String,
+    /// `again`, `second_factor` or `passkey`.
+    pub needed: String,
 }
 
 impl fmt::Debug for Trip {
@@ -118,6 +132,37 @@ pub struct Person {
     pub email: Option<String>,
     /// For showing.
     pub name: Option<String>,
+    /// Keep it with the session: the guard asks for it.
+    pub signed_in: SignedIn,
+}
+
+/// When and with what somebody signed in at the provider.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedIn {
+    /// In seconds since 1970. None: the provider does not say.
+    pub at: Option<i64>,
+    /// The `acr` of the token: at idp `1`, `2` or `phr`. Empty: the provider
+    /// does not say.
+    pub strength: String,
+}
+
+impl SignedIn {
+    /// For [`Guard::check`](guard::Guard::check), with the address of whoever
+    /// asks. None: it is not known for sure.
+    #[must_use]
+    pub fn now(&self, from: Option<IpAddr>) -> guard::Now {
+        guard::Now {
+            from,
+            signed_in: self.at.map(|at| web::clock().saturating_sub(at)),
+            with: match self.strength.as_str() {
+                "1" => Some(rights::Factor::Password),
+                "2" => Some(rights::Factor::SecondFactor),
+                "phr" => Some(rights::Factor::Passkey),
+                _ => None,
+            },
+            ..guard::Now::default()
+        }
+    }
 }
 
 /// Nobody is signed in.
@@ -138,6 +183,11 @@ pub enum Kind {
     Unavailable,
     /// The answer does not hold; begin anew.
     Invalid,
+    /// Not who had to prove something. Nothing changes for the session.
+    SomebodyElse,
+    /// They are who they had to be, but did not sign in as was asked for: they
+    /// may have to add a passkey or an app there first.
+    NotEnough,
 }
 
 impl fmt::Display for Refusal {
@@ -203,8 +253,10 @@ mod tests {
             state: String::new(),
             nonce: String::new(),
             verifier: String::new(),
+            proves: None,
         };
         send(provider.begin(Wish::SignIn));
+        send(provider.prove(guard::Needed::Again, "1"));
         send(provider.finish(&trip, ""));
     }
 
@@ -220,6 +272,10 @@ mod tests {
             state: "geheim".into(),
             nonce: "geheim".into(),
             verifier: "geheim".into(),
+            proves: Some(Proves {
+                subject: "geheim".into(),
+                needed: "geheim".into(),
+            }),
         };
         let provider = Provider::new(settings.clone()).unwrap();
         for text in [

@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::provider::refuse;
 use crate::web::clean;
-use crate::{Kind, Person, Refusal};
+use crate::{Kind, Person, Refusal, SignedIn};
 
 /// Clocks differ.
 const LEEWAY_SECONDS: u64 = 60;
@@ -116,6 +116,10 @@ pub(crate) fn read(
         subject: text("sub").to_owned(),
         email: some(text("email").to_owned()).filter(|_| confirmed),
         name: some(clean(text("name"))).or_else(|| some(clean(text("preferred_username")))),
+        signed_in: SignedIn {
+            at: claims.get("auth_time").and_then(Value::as_i64),
+            strength: clean(text("acr")),
+        },
     })
 }
 

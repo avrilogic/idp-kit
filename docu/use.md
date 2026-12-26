@@ -35,6 +35,10 @@ To a provider that announces nothing, such as Google, all three send `prompt=sel
 | `Cancelled` | nothing happened |
 | `Unavailable` | the provider does not answer; try again later or sign in another way |
 | `Invalid` | that did not work; begin anew |
+| `SomebodyElse` | you signed in as somebody else there; nothing has changed here |
+| `NotEnough` | this needs a second factor, or a passkey: add one to your account there |
+
+The last two come only from [proving once more](#once-more-for-what-matters).
 
 ## What the kit takes care of
 
@@ -126,7 +130,47 @@ To connect a program:
 - Roles that people made in the program itself are not in the manifest. Their actions go into `also`, until they are own roles at idp.
 - The rights are too old after 15 minutes for what manages, after 24 hours for everything. Then the answer is no.
 - The person never reads that a rule or a network was the reason. It looks like a role that is missing.
-- `proof` and `things` in a manifest are understood here already; idp takes them later.
+- `things` in a manifest are understood here already; idp takes them later.
+
+### Where somebody is, and how they signed in
+
+Rules at idp can ask for it: *only from Home, or with a passkey*. The program says it with each question, in `now`. What it does not say is not met, so nobody
+gets more by an omission; they only cannot do what a rule guards.
+
+- **When and with what:** `finish` returns it with the person (`signed_in`, `SignedIn`). Keep both values with the session; its method `now` makes them into what the guard takes.
+  A session from before has none: whoever needs it signs in once more.
+- **From where:** the address of the person. Behind a proxy that is not the address of the connection but the one that **your own** proxy put into
+  `X-Forwarded-For`, and only that one: everything further left the person can write themselves. Not sure? Leave it out.
+- idp shows that the program passes addresses. Rules about networks hold there only after an administrator has confirmed at idp that they are the right ones.
+
+### Once more, for what matters
+
+If the answer is `Needs`, it is a yes once they have shown again that it is them. `for_person` tells the web app so with the codes `again`, `second_factor` and
+`passkey`.
+
+```mermaid
+sequenceDiagram
+    participant W as Web app
+    participant P as Program
+    participant I as idp
+    W->>P: delete everything
+    P-->>W: no: "passkey"
+    W->>P: go to /auth/idp/prove?needed=passkey&next=/settings
+    P->>P: prove(needed, sub of the account), keeps trip, session and next
+    P->>I: the browser, with max_age and acr_values
+    I->>P: back, signed in with the passkey
+    P->>P: finish: the same person, just now, with a passkey?
+    P->>W: /settings. The session knows the new sign-in, and nothing else is new
+    W->>P: delete everything
+    P-->>W: done
+```
+
+1. `prove(needed, subject)` instead of `begin`; `subject` is what the account is connected with, never something out of the browser. `needed` may come from there: whoever
+   asks for less gets the same no again. `next` goes through `own_path`.
+2. In the callback, if the trip `proves` something: is the browser still signed in, with the **same session**, as the same account? Only then write `signed_in` into it.
+   No new session, no other account.
+3. `finish` refuses whoever is not `subject`, and whoever did not sign in as asked, whatever idp says.
+4. What they had typed should still be there when they come back. Or do it in a second window.
 
 | In the log | What to do |
 |---|---|
@@ -140,6 +184,6 @@ To connect a program:
 ## Tests
 
 Both packages bring a provider for tests, a real server that misbehaves on request: `oidctest` in Go, the feature `testing` in Rust.
-Whoever comes is signed in at once, as `sub-1`, `ada@example.org`, unless the switches say otherwise. It takes every manifest and gives the roles that the test
+Whoever comes is signed in at once, as `sub-1`, `ada@example.org`, as strongly as was asked for, unless the switches say otherwise. It takes every manifest and gives the roles that the test
 gives (`give("sub-1", ["editor"])`); on request it sends old rights, strange ones, another program's, or none. `line()` gives a line with a new pairing key;
 `forget`, `move_program` and the switches `register_says` and `answer_lost` are for what comes later.

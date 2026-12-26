@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	idpkit "code.jeanavril.com/jean/idp-kit/go"
 	"code.jeanavril.com/jean/idp-kit/go/guard"
 	"code.jeanavril.com/jean/idp-kit/go/oidctest"
 	"code.jeanavril.com/jean/idp-kit/go/rights"
@@ -375,7 +376,8 @@ func TestWhatItTellsIdp(t *testing.T) {
 	there, l := idp(t), &lines{}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	if _, err := guard.Start(ctx, manifest, there.Guard(guard.Compare, slog.New(l)), &row{}); err != nil {
+	g, err := guard.Start(ctx, manifest, there.Guard(guard.Compare, slog.New(l)), &row{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	l.waitFor(t, "rights 1.1 are here")
@@ -386,9 +388,17 @@ func TestWhatItTellsIdp(t *testing.T) {
 	has := func(at string) {
 		t.Helper()
 		asked := func() string { return there.Said("/permissions/bundle").Encode() }
-		until(t, asked, func() bool { return asked() == "have="+at+"&mode=compare&reads=1&wait=25" })
+		until(t, asked, func() bool {
+			version, more, _ := strings.Cut(at, "&")
+			return asked() == strings.TrimSuffix("have="+version+"&mode=compare&reads=1&wait=25&"+more, "&")
+		})
 	}
 	has("1.1")
+	// Only what it does: an address was never passed.
+	bob := guard.Account{Sub: "bob"}
+	g.Check(bob, "page.edit", nil, rights.Now{})
+	has("1.1")
+	g.Check(bob, "page.edit", nil, idpkit.SignedIn{}.Now(netip.MustParseAddr("192.0.2.7")))
 
 	// It is told while it waits, and not at the next question.
 	began := time.Now()
@@ -399,7 +409,7 @@ func TestWhatItTellsIdp(t *testing.T) {
 	}
 
 	// Once it is over, nobody asks any more.
-	has("1.2")
+	has("1.2&where=known")
 	stop()
 	time.Sleep(50 * time.Millisecond)
 	before := there.Asked("/permissions/bundle")

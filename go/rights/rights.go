@@ -10,6 +10,7 @@
 package rights
 
 import (
+	"errors"
 	"net/netip"
 	"slices"
 )
@@ -56,6 +57,23 @@ const (
 
 func (n Need) String() string {
 	return [...]string{"nothing", "again", "second_factor", "passkey"}[n]
+}
+
+// ParseNeed reads "again", "second_factor" or "passkey".
+func ParseNeed(word string) (Need, error) {
+	for _, n := range []Need{Again, WithSecondFactor, WithPasskey} {
+		if n.String() == word {
+			return n, nil
+		}
+	}
+	return Nothing, errors.New("again, second_factor or passkey")
+}
+
+// Met says whether somebody has signed in like this, and lately.
+func (n Need) Met(now Now) bool {
+	limit := int64(lately)
+	enough := map[Need]Factor{WithSecondFactor: SecondFactor, WithPasskey: Passkey}[n]
+	return n == Nothing || (now.With >= enough && now.meets(Condition{Within: &limit}))
 }
 
 // Action is one thing that can be done in a program.
@@ -382,11 +400,7 @@ func (r *Rights) after(who Who, action string, now Now) Answer {
 		return no
 	}
 	if proof := r.Actions[action].Proof; proof != Nothing {
-		limit := int64(lately)
-		met := now.meets(Condition{Within: &limit})
-		if proof != Again {
-			met = met && now.With >= SecondFactor
-		}
+		met := proof.Met(now)
 		if !met && key {
 			return Answer{No: NoProof}
 		}

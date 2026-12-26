@@ -1,0 +1,21 @@
+[
+  { "name": "signed in anew", "needed": "again", "asks": { "max_age": "300" }, "want": "ok", "with": "password" },
+  { "name": "with a code", "needed": "second_factor", "asks": { "max_age": "300", "acr_values": "2" }, "want": "ok", "with": "second_factor" },
+  { "name": "with a passkey", "needed": "passkey", "asks": { "max_age": "300", "acr_values": "phr" }, "want": "ok", "with": "passkey" },
+  { "name": "with more than was asked for", "needed": "second_factor", "switches": { "claims": { "acr": "phr" } }, "want": "ok", "with": "passkey" },
+  { "name": "with a password only", "needed": "second_factor", "switches": { "claims": { "acr": "1" } }, "want": "not_enough" },
+  { "name": "with a code instead of a passkey", "needed": "passkey", "switches": { "claims": { "acr": "2" } }, "want": "not_enough" },
+  { "name": "not said with what", "needed": "again", "switches": { "claims": { "acr": null } }, "want": "ok", "with": "" },
+  { "name": "not said with what, and it matters", "needed": "second_factor", "switches": { "claims": { "acr": null } }, "want": "not_enough" },
+  { "name": "with something that nobody knows", "needed": "second_factor", "switches": { "claims": { "acr": "gold" } }, "want": "not_enough" },
+  { "name": "somebody else", "needed": "again", "switches": { "claims": { "sub": "sub-2" } }, "want": "somebody_else" },
+  { "name": "somebody else, and weaker", "needed": "passkey", "switches": { "claims": { "sub": "sub-2", "acr": "1" } }, "want": "somebody_else" },
+  { "name": "an hour ago", "needed": "again", "switches": { "claims": { "auth_time": { "in": -3600 } } }, "want": "not_enough" },
+  { "name": "some minutes ago", "needed": "again", "switches": { "claims": { "auth_time": { "in": -240 } } }, "want": "ok", "with": "password" },
+  { "name": "in a moment: clocks differ", "needed": "again", "switches": { "claims": { "auth_time": { "in": 20 } } }, "want": "ok", "with": "password" },
+  { "name": "tomorrow", "needed": "again", "switches": { "claims": { "auth_time": { "in": 86400 } } }, "want": "not_enough" },
+  { "name": "not said when", "needed": "again", "switches": { "claims": { "auth_time": null } }, "want": "not_enough" },
+  { "name": "the time as a text", "needed": "again", "switches": { "claims": { "auth_time": "now" } }, "want": "not_enough" },
+  { "name": "turned back", "needed": "again", "switches": { "answer": { "code": null, "error": "access_denied" } }, "want": "cancelled" },
+  { "name": "not what it should be", "needed": "again", "switches": { "claims": { "nonce": "another" } }, "want": "invalid" }
+]

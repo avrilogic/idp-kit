@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	idpkit "code.jeanavril.com/jean/idp-kit/go"
@@ -122,6 +123,9 @@ type Guard struct {
 
 	// look: somebody is not in the copy, maybe there is a newer one.
 	look chan struct{}
+	// knowsWhere: the program has said where somebody is. idp shows it to whoever
+	// writes a rule about networks.
+	knowsWhere atomic.Bool
 }
 
 // clocks: two looks at the same one. A little back is the clock being set right.
@@ -233,8 +237,15 @@ type ask struct {
 // Check answers: may this account do this, to this thing, now?
 //
 // thing is what it is done to, and then what that lies in, nearest first; none:
-// the whole program. Of now, the guard fills in Time and Heard itself.
+// the whole program. Of now, the guard fills in Time and Heard itself; the rest
+// is [idpkit.SignedIn.Now].
+//
+// From is the address of the person, not of a proxy in between. A program that is
+// not sure leaves it out: then no network is met, and nobody gets more by it.
 func (g *Guard) Check(who Account, action string, thing []rights.Thing, now rights.Now) Decision {
+	if now.From.IsValid() {
+		g.knowsWhere.Store(true)
+	}
 	now.Time, now.Heard = clock(), 0
 	a := ask{who, action, thing, now}
 	var d Decision
