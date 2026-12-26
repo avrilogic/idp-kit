@@ -457,6 +457,8 @@ It also announces who signs in, and tells of `end_session(person.session)`, `clo
 settings. The switches under `events` announce late, never, or somebody else, revoke before the callback, and sign events wrongly; `set_epoch`, `close_stream` and
 `end_tokens` are for what idp does over time.
 
+Somebody whom the watch has never heard of counts as closed, also for a key: a test in which nobody signs in first calls `OpenAccount` / `open_account`.
+
 It takes the password `PASSWORD` / `oidctest.Password` for `ada@example.org`, until `set_password` or the program changes it, and says yes to every move and every separation. `said("/oauth/challenge")`,
 `said("/authorize")` and so on are what the program sent last, `compared()` what it told of itself. The switches: `redirect_to_web` sends people on to the browser, `code_for_another` gives the
 code of somebody else, `challenge_says`, `password_says` and `push_says` say anything instead (`slow_down`, `weak_password`, `unauthorized_client`, a word that nobody knows), `claims`
