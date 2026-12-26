@@ -56,7 +56,9 @@ impl Store for Rights {
 }
 ```
 
-Signed in means signed in at idp ([how](../docu/use.md#confirmed-a-second-leg-and-out-means-out)): `Watch::with(&idp, store, log)`, then `watch.confirm(&trip, &person)` in the callback and `watch.session(&person.session)` at each request.
+Signed in means signed in at idp ([how](../docu/use.md#confirmed-a-second-leg-and-out-means-out)): `Watch::with(&idp, (), store, log)`, then `watch.confirm(&trip, &person)` in the callback and `watch.session(&person.session)` at each request.
+
+For accounts that idp keeps ([how](../docu/use.md#accounts-that-idp-keeps)), the program's own page can take the password, `provider.sign_in_here(Typing { … })`, and change it, `provider.change_password(Change { … })`. `Wish::Move(…)` and `Wish::Separate { subject }` are for `begin`.
 
 `reqwest` and `jsonwebtoken` on `aws-lc-rs`, no OpenSSL. Feature `testing`: a provider for tests.
 What the service has to do itself: `docu/use.md` in the repository.

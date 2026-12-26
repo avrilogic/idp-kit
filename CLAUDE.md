@@ -15,6 +15,8 @@ in `jean/idp`.
   `specs/012-pairing/contracts/http.md` in `jean/idp`.
 - Which sessions and accounts of idp go on is in `watch`: the rule in `rule.rs` and `rule.go`, without I/O, with its cases in `cases/watch.json`; the contract is
   `specs/002-confirmed-sign-in/contracts/http.md` in `jean/idp`.
+- Accounts from services: typed passwords are in `typed.rs` and `typed.go`, with their cases in `cases/typing.json` and `cases/passwords.json`; moving and separating are wishes,
+  with `cases/moves.json`; the contract is `specs/003-accounts-from-services/contracts/http.md` in `jean/idp`.
 - The kit knows the protocol. No accounts, cookies, pages, stores or settings from the environment: that is where projects differ. For each store there is a
   port of two functions.
 - Few dependencies: `go-jose` in Go, `reqwest` and `jsonwebtoken` in Rust. Look up the newest version before adding or raising one.

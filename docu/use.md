@@ -25,8 +25,14 @@ the starter template follows them all, so a new project has nothing to do.
 | `SignIn` | *Sign in* | nothing special: whoever is signed in there comes straight back |
 | `SignUp` | *Sign up* | `prompt=create`: the page to open an account |
 | `Again` | before linking | `prompt=login`: signs in anew |
+| `Move`, `ToMove` | [an account moves to idp](#moving-an-account-to-idp) | `idp_purpose=move`, pushed by the program itself |
+| `Separate`, `ToSeparate` | [and back](#separating-it-again) | `idp_purpose=separate`, the same way |
 
-To a provider that announces nothing, such as Google, all three send `prompt=select_account`.
+To a provider that announces nothing, such as Google, the first three send `prompt=select_account`.
+
+Each of them can carry an address that the sign-in page fills in: `Wish::SignIn.hint("ada@example.org")`, `idpkit.SignIn.Hint("ada@example.org")` (`login_hint`).
+It is a help for typing and proves nothing: whoever comes back is `subject`, not that address. So use it where the person has just typed the address, or for the account
+that is signed in here.
 
 ## What can come back
 
@@ -38,9 +44,14 @@ To a provider that announces nothing, such as Google, all three send `prompt=sel
 | `SomebodyElse` | you signed in as somebody else there; nothing has changed here |
 | `NotEnough` | this needs a second factor, or a passkey: add one to your account there |
 | `Unconfirmed` | the identity service has not confirmed this sign-in; try again |
+| `Wrong` | the address or the password is wrong. Never which of the two |
+| `SlowDown` | too many attempts; try again later, or sign in at the identity service |
+| `NotAllowed` | not here: offer the button that leads to the identity service. For administrators: idp does not allow it to this program, or is too old for it |
+| `Weak` | what is in `Refusal.tell`: idp's own sentence. Show it as text, not as HTML. If there is none: this password is too easy to guess |
+| `NoSession` | sign in again |
 
-`SomebodyElse` and `NotEnough` come only from [proving once more](#once-more-for-what-matters), `Unconfirmed` only from
-[the second leg](#confirmed-a-second-leg-and-out-means-out).
+`NotEnough` comes only from [proving once more](#once-more-for-what-matters), `SomebodyElse` from there and from [separating](#separating-it-again), `Unconfirmed` only from
+[the second leg](#confirmed-a-second-leg-and-out-means-out). The last five belong to [accounts that idp keeps](#accounts-that-idp-keeps); `NotAllowed` can also come from `begin`.
 
 ## What the kit takes care of
 
@@ -164,6 +175,7 @@ To connect a program that signs in with idp already:
    The same for a session that began with the program's own password, if the account is connected with idp.
 8. **Signing out here:** `forget(sid)`, and delete the session. idp ends its own when they compare next, a day later at most. Whoever wants to sign out there at once still
    sends the browser to idp.
+9. The watch also asks what [the program knows itself](#what-the-program-tells-idp). To begin with, nothing: `()` / `watch.Program{}`.
 
 | `session`, `account` | What to do |
 |---|---|
@@ -196,11 +208,84 @@ How much goes on without idp depends on when it was heard last:
 | `comparing sessions with idp: event … cannot be read: …` | idp has it in its log, too. Somebody between the two, or a mistake |
 | `no news about sessions: …` | the program goes on by the table above. The kit asks again, after half a minute at most |
 | `no news about sessions: … says 404` | this idp does not tell of sessions yet |
+| `no news about sessions: the program cannot say …` | [what the program tells idp](#what-the-program-tells-idp) fails. Until it works, nothing is heard and nobody signs in |
 | `… it is an older copy` | idp was restored without its new epoch, or it is another idp |
 | `what was kept about sessions is no use: …` | nothing: everybody signs in again |
 
 What the page says when `confirm` refuses: *The identity service has not confirmed this sign-in. Try again.* The reason belongs into the log, as a warning: it is a broken
 connection or an attack.
+
+## Accounts that idp keeps
+
+Needs idp (from the version that takes accounts from services) and [the watch](#confirmed-a-second-leg-and-out-means-out). Each account has **one keeper**: the
+program itself, or idp. The program knows it by a column beside the account, `kept_by`, and never looks for a password of its own if it is idp. What idp allows a program is set
+there; everything here is off at first, and then `NotAllowed`. A program that connects itself says in `About.accounts` / `Accounts` what it can do (`link`, `keep`, `change_here`).
+
+### Typing address and password here
+
+For accounts that idp keeps, on the page that the program has anyway: `sign_in_here` / `SignInHere`.
+
+1. Look up the account by the address. Is it kept here? Then as always, and idp hears nothing. Is it kept by idp, or not known? Then ask idp.
+2. Put what was typed into `Password` at once, and give it `from`, the address of the browser, found [as for the guard](#where-somebody-is-and-how-they-signed-in): idp
+   counts wrong passwords by it. With a wrong one, such as that of your proxy, a few wrong passwords lock out everybody.
+3. The answer is one of two:
+   - **a person**: `confirm(trip, person)`, and then as in the callback. Without `confirm` nobody is signed in;
+   - **an address for the browser** and a trip: keep the trip as after `begin`, say *Continue at id.example.org*, and go on in the callback. Everybody with a passkey, an app
+     or administrative rights gets this, and everybody after too many wrong ones. It does not say that the password was right.
+4. A refusal: the [table above](#what-can-come-back). `Wrong` sounds the same as for an account that is kept here.
+
+`Password` cannot be printed, logged or serialized, and is good for one call: then it is wiped. What the web framework and the HTTP client hold of it is out of reach, so let go of
+the request soon, and never log one. The kit sends it once. Whoever wants to try again types again.
+
+### Changing the password
+
+`change_password` / `ChangePassword`, with the `person.session` of the session in which it is done, the current and the new password, and the address of the browser.
+
+- **Done:** every other session of the account ends, here as well; the watch hears of it. This one goes on.
+- **An address:** this account does it at idp. Nothing is changed; lead them there, in a second window.
+- After `Unavailable` nobody knows whether it is changed. Say so, and do not repeat it by yourself.
+
+### Moving an account to idp
+
+The person is signed in here, and has typed their password **here** once more. Then `begin` with `Move` / `ToMove`: address, name, the hash of the password (argon2id or scrypt in the usual
+text form) and whether the account administers something here, or whatever of it there is. It goes from the program to idp and never through the browser.
+
+In the callback, in this order:
+
+1. The browser is still signed in, with the session that began it.
+2. `finish`. It refuses if the ID token does not say that this was a move.
+3. `confirm`.
+4. **Is `person.purpose` `Move`?** Only then the account is handed over. `Cancelled` is the person's no: nothing has changed.
+5. No other account here is connected with this `subject`. Else say so, and change nothing.
+6. **One transaction:** `kept_by` is idp, `issuer` and `subject` are written, the **old hash is deleted**, all other sessions of the account are ended.
+7. `person.session` goes into the session that is left. Then `changed()` / `Changed()`, [see below](#what-the-program-tells-idp).
+
+Not before 6 and not in two steps: an account with two keepers has two passwords, and one without any lets nobody in. Its id stays, and with it everything that belongs to it.
+
+### Separating it again
+
+The person wants their account back here, with a password of its own. Begin with `Separate` / `ToSeparate` and the `subject` of the account, never one out of the browser. idp has them sign in anew.
+
+1. In the callback `finish` and `confirm`, and `person.purpose` is `Separate`. Whoever is not `subject` is refused (`SomebodyElse`).
+2. They choose a password for this program. Keep in the session, for a few minutes, that they may.
+3. **One transaction:** the new hash is written, `kept_by` is the program, `issuer` and `subject` are removed, all other sessions are ended. Until then idp keeps the account.
+   The session that is left does not hang on idp any more: it has no `sid`, and nobody asks the watch for it.
+4. `forget` the sessions of idp that belonged to it, the one of this trip too, and then `changed()`. The comparison does not name the account any more, and idp and the watch forget it.
+
+Refuse it for an account that the watch does not call `Goes`, and in a program that is set to accounts at idp only.
+
+### What the program tells idp
+
+With each comparison, after a start and once a day, the watch asks the program (`watch::Program` / `watch.Program`). Each is optional:
+
+| | |
+|---|---|
+| `accounts` | **every** `subject` that is connected here, whoever is closed as well. Whom it leaves out, idp forgets for this program. A part of them is worse than nothing: then leave the function out. Whoever is signed in is added by the watch |
+| `administrators` | those of them who administer something here: they need a second factor at idp and cannot type their password here. Leave it out if the program takes its rights from idp. Nobody at all is an empty list |
+| `kept_here` | how many accounts the program still keeps itself, a number for idp's administrators |
+
+After any of this has changed, and after its transaction: `changed()` / `Changed()`. The watch compares within a second or two, once for all that has changed until then. If a function
+fails, nothing is compared and nothing is heard until it works again, as with the store: a list that is missing by mistake would cost people their connection.
 
 ## What somebody may do
 
@@ -315,3 +400,8 @@ until `approve` or `decline`.
 It also announces who signs in, and tells of `end_session(person.session)`, `close_account("sub-1")`, `open_account`, `remove_account` and `rename`; `watch(log)` gives the
 settings. The switches under `events` announce late, never, or somebody else, revoke before the callback, and sign events wrongly; `set_epoch`, `close_stream` and
 `end_tokens` are for what idp does over time.
+
+It takes the password `PASSWORD` / `oidctest.Password` for `ada@example.org`, until `set_password` or the program changes it, and says yes to every move and every separation. `said("/oauth/challenge")`,
+`said("/authorize")` and so on are what the program sent last, `compared()` what it told of itself. The switches: `redirect_to_web` sends people on to the browser, `code_for_another` gives the
+code of somebody else, `challenge_says`, `password_says` and `push_says` say anything instead (`slow_down`, `weak_password`, `unauthorized_client`, a word that nobody knows), `claims`
+with `idp_purpose` leaves the purpose out or sends a wrong one, and `answer` with `access_denied` is the person's no.
