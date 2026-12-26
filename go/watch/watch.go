@@ -4,7 +4,7 @@
 //
 //	// Beside the guard, over the same connection. The store is one text more in
 //	// the program's database.
-//	w, err := watch.With(ctx, idp, store, log)
+//	w, err := watch.With(ctx, idp, watch.Program{}, store, log)
 //
 //	// In the callback, after Finish and before the program begins a session.
 //	if err := w.Confirm(ctx, trip, person); err != nil {
@@ -25,9 +25,11 @@ package watch
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	idpkit "code.jeanavril.com/jean/idp-kit/go"
@@ -51,6 +53,48 @@ type Settings struct {
 	CA []byte
 	// Log is where lines go; nil: slog.Default().
 	Log *slog.Logger
+}
+
+// Program says what only the program itself knows, for the comparison with idp:
+// once a day, and soon after [Watch.Changed]. Each function may be nil, then the
+// program does not say it. If one fails, nothing is compared, and it is tried
+// again.
+type Program struct {
+	// Accounts are all that the program connects with idp, by Person.Subject. Whom
+	// it leaves out, idp forgets here, and so does the watch: say everybody or
+	// nothing. Whoever is signed in is never left out.
+	Accounts func(context.Context) ([]string, error)
+	// Administrators are those of them who administer something in the program.
+	// They have to sign in with a second factor. For programs whose rights do not
+	// come from idp.
+	Administrators func(context.Context) ([]string, error)
+	// KeptHere is how many accounts the program keeps itself.
+	KeptHere func(context.Context) (int, error)
+}
+
+func (p Program) says(ctx context.Context) (s said, err error) {
+	for _, one := range []struct {
+		ask  func(context.Context) ([]string, error)
+		what string
+		into *[]string
+	}{{p.Accounts, "accounts", &s.Accounts}, {p.Administrators, "administrators", &s.Administrators}} {
+		if one.ask == nil {
+			continue
+		}
+		subs, err := one.ask(ctx)
+		if err != nil {
+			return said{}, fmt.Errorf("the program cannot say its %s: %s", one.what, web.Clean(err.Error()))
+		}
+		*one.into = append([]string{}, subs...)
+	}
+	if p.KeptHere != nil {
+		many, err := p.KeptHere(ctx)
+		if err != nil {
+			return said{}, fmt.Errorf("the program cannot say how many accounts it keeps: %s", web.Clean(err.Error()))
+		}
+		s.KeptHere = &many
+	}
+	return s, nil
 }
 
 // Is says whether something goes on.
@@ -126,12 +170,15 @@ const (
 // Watch knows which sessions and accounts of idp go on.
 type Watch struct {
 	times
-	log  *slog.Logger
-	ways *web.Ways
-	kept *keeper
+	log     *slog.Logger
+	ways    *web.Ways
+	kept    *keeper
+	program Program
 	// look: somebody waits for a sign-in. asks: for an account that idp has to be
 	// asked for.
 	look, asks chan struct{}
+	// changed: the program says something else than when it compared last.
+	changed atomic.Bool
 
 	mu      sync.Mutex
 	trouble string
@@ -145,16 +192,16 @@ type Watch struct {
 // processes of a program share it.
 //
 // The error: a store that cannot be read.
-func With(ctx context.Context, idp *idpkit.Idp, store idpkit.KeyStore, log *slog.Logger) (*Watch, error) {
-	return by(ctx, idp.Ways(), store, log, usual)
+func With(ctx context.Context, idp *idpkit.Idp, program Program, store idpkit.KeyStore, log *slog.Logger) (*Watch, error) {
+	return by(ctx, idp.Ways(), program, store, log, usual)
 }
 
 // Start does the same for a program whose settings somebody carried to it.
-func Start(ctx context.Context, s Settings, store idpkit.KeyStore) (*Watch, error) {
-	return start(ctx, s, store, usual)
+func Start(ctx context.Context, s Settings, program Program, store idpkit.KeyStore) (*Watch, error) {
+	return start(ctx, s, program, store, usual)
 }
 
-func start(ctx context.Context, s Settings, store idpkit.KeyStore, t times) (*Watch, error) {
+func start(ctx context.Context, s Settings, program Program, store idpkit.KeyStore, t times) (*Watch, error) {
 	if err := web.Fits("issuer", s.Issuer); err != nil {
 		return nil, err
 	}
@@ -162,10 +209,10 @@ func start(ctx context.Context, s Settings, store idpkit.KeyStore, t times) (*Wa
 	if err != nil {
 		return nil, err
 	}
-	return by(ctx, ways, store, s.Log, t)
+	return by(ctx, ways, program, store, s.Log, t)
 }
 
-func by(ctx context.Context, ways *web.Ways, store idpkit.KeyStore, log *slog.Logger, t times) (*Watch, error) {
+func by(ctx context.Context, ways *web.Ways, program Program, store idpkit.KeyStore, log *slog.Logger, t times) (*Watch, error) {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -173,14 +220,17 @@ func by(ctx context.Context, ways *web.Ways, store idpkit.KeyStore, log *slog.Lo
 	if err != nil {
 		return nil, err
 	}
-	w := &Watch{times: t, log: log, ways: ways, kept: kept, look: make(chan struct{}, 1), asks: make(chan struct{}, 1)}
+	w := &Watch{
+		times: t, log: log, ways: ways, kept: kept, program: program,
+		look: make(chan struct{}, 1), asks: make(chan struct{}, 1),
+	}
 	go (&link{Watch: w}).run(ctx)
 	go w.lookAround(ctx)
 	return w, nil
 }
 
-// lookAround sees what other processes of the program have written, and that
-// time has passed.
+// lookAround sees what other processes of the program have written, that time has
+// passed, and that the program has something to say.
 func (w *Watch) lookAround(ctx context.Context) {
 	rested := false
 	for ctx.Err() == nil {
@@ -193,6 +243,9 @@ func (w *Watch) lookAround(ctx context.Context) {
 		if rests := s.goes(w.clock()).Is == Rests; rests != rested {
 			rested = rests
 			w.kept.ring()
+		}
+		if w.changed.Load() {
+			ring(w.asks)
 		}
 	}
 }
@@ -321,12 +374,19 @@ func (w *Watch) ends(ctx context.Context, look func() Standing) Standing {
 }
 
 // Forget says that a session has ended here: somebody signed out in the program.
-// idp ends its own with the next comparison, a day later at most.
+// idp ends its own with the next comparison, a day later at most, or soon after
+// [Watch.Changed].
 //
 // The error: the store cannot be written. Then the session still goes on.
 func (w *Watch) Forget(ctx context.Context, sid string) error {
 	return w.kept.change(ctx, func(s *state) { s.end(sid, w.clock()) })
 }
+
+// Changed says that [Program] says something else than before: an account was
+// connected or separated, or somebody administers something or no more. The watch
+// compares within a second or two, once for all changes until then. It returns at
+// once.
+func (w *Watch) Changed() { w.changed.Store(true) }
 
 // Claims are what idp said last about an account. Nil: nothing yet.
 func (w *Watch) Claims(sub string) *Claims {

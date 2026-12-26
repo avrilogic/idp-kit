@@ -13,8 +13,8 @@ use tokio::task::LocalSet;
 
 use super::*;
 use crate::guard::StoreError;
-use crate::testing::{Events, Switches, TestProvider};
-use crate::{About, Provider, Wish};
+use crate::testing::{Compared, Events, PASSWORD, Switches, TestProvider};
+use crate::{About, Moving, Provider, Typed, Typing, Wish};
 
 const BACK: &str = "http://localhost/back";
 const GOES: Standing = Standing::Goes { sensitive: true };
@@ -69,7 +69,7 @@ impl KeyStore for Row {
 }
 
 /// One process of a program.
-struct Program {
+struct Process {
     watch: Watch,
     sign_in: Arc<Provider>,
     log: Lines,
@@ -95,7 +95,17 @@ async fn begin(
     store: &Row,
     later: i64,
     change: impl FnOnce(&mut Settings),
-) -> Program {
+) -> Process {
+    begin_with(there, (), store, later, change).await
+}
+
+async fn begin_with(
+    there: &TestProvider,
+    program: impl Program,
+    store: &Row,
+    later: i64,
+    change: impl FnOnce(&mut Settings),
+) -> Process {
     let (log, later) = (Lines::default(), Arc::new(AtomicI64::new(later)));
     let mut settings = there.watch(log.log());
     change(&mut settings);
@@ -104,8 +114,8 @@ async fn begin(
         Box::new(move || web::clock() + later.load(Ordering::Relaxed))
     };
     let wait = Duration::from_millis(1200);
-    let watch = Watch::fixed(settings, store.clone(), wait, clock).await;
-    Program {
+    let watch = Watch::fixed(settings, Box::new(program), store.clone(), wait, clock).await;
+    Process {
         watch: watch.unwrap(),
         sign_in: Arc::new(Provider::new(there.settings(BACK)).unwrap()),
         log,
@@ -114,13 +124,13 @@ async fn begin(
 }
 
 /// One that idp has told everything.
-async fn started(there: &TestProvider, store: &Row) -> Program {
+async fn started(there: &TestProvider, store: &Row) -> Process {
     let program = begin(there, store, 0, |_| {}).await;
     program.log.wait_for("sessions are compared with idp").await;
     program
 }
 
-impl Program {
+impl Process {
     /// A sign-in up to the second leg.
     async fn comes(&self, there: &TestProvider) -> (Trip, Person) {
         let (address, trip) = self.sign_in.begin(Wish::SignIn).await.unwrap();
@@ -594,6 +604,121 @@ async fn accounts() {
     p.account_becomes("nobody", Standing::Closed).await;
 }
 
+/// Typed in the program's own page, moved, and back again: each is a sign-in
+/// like any other.
+#[tokio::test]
+async fn accounts_from_services() {
+    let there = provider(Switches::default()).await;
+    let p = started(&there, &Row::default()).await;
+    let types = async || {
+        let typing = Typing {
+            address: "ada@example.org".into(),
+            password: PASSWORD.into(),
+            from: "192.0.2.7".parse().unwrap(),
+            user_agent: None,
+        };
+        match p.sign_in.sign_in_here(typing).await.unwrap() {
+            Typed::Person { trip, person } => (trip, person),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (trip, person) = types().await;
+    assert_eq!(p.watch.confirm(&trip, &person).await, Ok(()));
+    p.is(&person.session, GOES).await;
+    let subject = person.subject;
+    for wish in [Wish::Move(Moving::default()), Wish::Separate { subject }] {
+        let (address, trip) = p.sign_in.begin(wish).await.unwrap();
+        let query = there.visit(&address).await;
+        let person = p.sign_in.finish(&trip, &query).await.unwrap();
+        assert!(person.purpose.is_some() && person.purpose == trip.purpose);
+        assert_eq!(p.watch.confirm(&trip, &person).await, Ok(()));
+    }
+    there.set(events(Events {
+        announce: BTreeMap::from([("sub".into(), "sub-2".into())]),
+        ..Events::default()
+    }));
+    let (trip, person) = types().await;
+    let why = "idp has announced somebody else for this sign-in";
+    assert_eq!(p.watch.confirm(&trip, &person).await, unconfirmed(why));
+}
+
+/// What a program knows itself, as long as its database works.
+#[derive(Clone, Default)]
+struct Lists(Arc<Mutex<Option<[Vec<String>; 2]>>>);
+
+impl Lists {
+    fn set(&self, accounts: &[&str], administrators: &[&str]) {
+        let all = [accounts, administrators];
+        let all = all.map(|list| list.iter().map(|sub| (*sub).to_owned()).collect());
+        *self.0.lock().unwrap() = Some(all);
+    }
+
+    fn get(&self, which: usize) -> Result<Option<Vec<String>>, StoreError> {
+        let lists = self.0.lock().unwrap();
+        let lists = lists.as_ref().ok_or("no database")?;
+        Ok(Some(lists[which].clone()))
+    }
+}
+
+impl Program for Lists {
+    async fn accounts(&self) -> Result<Option<Vec<String>>, StoreError> {
+        self.get(0)
+    }
+
+    async fn administrators(&self) -> Result<Option<Vec<String>>, StoreError> {
+        self.get(1)
+    }
+
+    async fn kept_here(&self) -> Result<Option<u64>, StoreError> {
+        Ok(Some(3))
+    }
+}
+
+#[tokio::test]
+async fn what_the_program_says() {
+    let there = provider(Switches::default()).await;
+    let lists = Lists::default();
+    let p = begin_with(&there, lists.clone(), &Row::default(), 0, |_| {}).await;
+    let why = "no news about sessions: the program cannot say its accounts: no database";
+    p.log.wait_for(why).await;
+    lists.set(&[], &[]);
+    p.log.wait_for("sessions are compared with idp").await;
+    let said = async |sessions: &[&str], accounts: &[&str], administrators: &[&str]| {
+        let own = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let want = Compared {
+            sessions: own(sessions),
+            accounts: own(accounts),
+            all_accounts: true,
+            administrators: Some(own(administrators)),
+            kept_here: Some(3),
+        };
+        let what = || format!("the program said {:?}, want {want:?}", there.compared());
+        until(what, async || there.compared() == want).await;
+    };
+    said(&[], &[], &[]).await;
+
+    let who = p.signs(&there).await;
+    let (sid, sub) = (who.session.as_str(), who.subject.as_str());
+    let before = there.asked("/events/compare");
+    lists.set(&["sub-2"], &[sub]);
+    for _ in 0..100 {
+        p.watch.changed();
+    }
+    said(&[sid], &[sub, "sub-2"], &[sub]).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(there.asked("/events/compare") - before, 1);
+
+    // Separated: idp and the watch forget it.
+    there.end_session(sid);
+    p.ends(sid).await;
+    assert!(p.watch.claims(sub).is_some());
+    lists.set(&["sub-2"], &[]);
+    p.watch.changed();
+    said(&[], &["sub-2"], &[]).await;
+    let what = || "the watch still knows them".into();
+    until(what, async || p.watch.claims(sub).is_none()).await;
+}
+
 #[tokio::test]
 async fn connected() {
     let there = provider(Switches::default()).await;
@@ -609,7 +734,9 @@ async fn connected() {
     };
     let idp = Idp::open(None, about, Row::default(), quiet).await.unwrap();
     let log = Lines::default();
-    let watch = Watch::with(&idp, Row::default(), log.log()).await.unwrap();
+    let watch = Watch::with(&idp, (), Row::default(), log.log())
+        .await
+        .unwrap();
     assert_eq!(watch.state(), State::default());
     // Whoever signs with a key trusts no address but idp's own.
     let elsewhere = json!({ "poll_endpoint": "https://evil.example/events/poll" });
@@ -628,7 +755,7 @@ async fn connected() {
     .await;
     there.set(Switches::default());
     log.wait_for("sessions are compared with idp").await;
-    let p = Program {
+    let p = Process {
         watch,
         sign_in: idp.provider().unwrap(),
         log,
@@ -661,7 +788,9 @@ async fn settings() {
     for (says, change) in all {
         let mut settings = good.clone();
         change(&mut settings);
-        let error = Watch::start(settings, Row::default()).await.unwrap_err();
+        let error = Watch::start(settings, (), Row::default())
+            .await
+            .unwrap_err();
         assert!(error.to_string().starts_with(says), "{says}: {error}");
     }
 }

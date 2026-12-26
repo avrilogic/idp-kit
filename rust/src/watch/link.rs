@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::future::pending;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rand::RngExt;
@@ -212,6 +213,7 @@ impl Link {
             s.due(now)
         });
         self.compare |= due.await?;
+        self.compare |= self.inner.changed.swap(false, Ordering::Relaxed);
         if self.compare {
             return self.see(&about).await.map(Turn::compare);
         }
@@ -315,6 +317,7 @@ impl Link {
             at: self.now(),
             stream: kept.stream.clone(),
             number: kept.number,
+            all: false,
         }
     }
 
@@ -423,9 +426,12 @@ impl Link {
             self.ack.clear();
             self.errs.clear();
         }
+        let said = self.inner.program.says().await?;
         let before = self.inner.kept.now();
-        let q = self.question(&before);
-        let body = json(&before.holds());
+        let holds = before.holds(said);
+        let mut q = self.question(&before);
+        q.all = holds.all_accounts;
+        let body = json(&holds);
         let answer = self.ask(
             &about.comparison_endpoint,
             body,

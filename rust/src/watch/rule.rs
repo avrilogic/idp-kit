@@ -168,13 +168,16 @@ pub(super) struct Event {
     pub claims: Option<Claims>,
 }
 
-/// When idp was asked, by our own clock, and what we had then.
+/// When idp was asked, by our own clock, and what it was told.
 #[derive(Debug, Clone)]
 #[cfg_attr(test, derive(Deserialize), serde(deny_unknown_fields))]
 pub(super) struct Question {
     pub at: i64,
     pub stream: String,
     pub number: i64,
+    /// idp was told every account that the program connects with it.
+    #[cfg_attr(test, serde(default))]
+    pub all: bool,
 }
 
 /// What idp answers when it is asked for events.
@@ -243,13 +246,30 @@ pub(super) struct PicturedAccount {
     pub claims: Option<Claims>,
 }
 
+/// What the program knows itself. None: it does not say.
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(test, derive(Deserialize), serde(default, deny_unknown_fields))]
+pub(super) struct Said {
+    pub accounts: Option<Vec<String>>,
+    pub administrators: Option<Vec<String>>,
+    pub kept_here: Option<u64>,
+}
+
 /// What the program tells idp when it compares: a session that is not among
-/// them ends there, too.
+/// them ends there, too, and with `all_accounts` an account is forgotten.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(Deserialize), serde(deny_unknown_fields))]
 pub(super) struct Holds {
     pub sessions: Vec<String>,
-    pub accounts: Vec<String>,
+    /// Each once, in order.
+    pub accounts: BTreeSet<String>,
+    #[cfg_attr(test, serde(default))]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub all_accounts: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub administrators: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_here: Option<u64>,
 }
 
 /// Who came back, by the ID token.
@@ -275,6 +295,18 @@ pub(super) enum Verdict {
     Later,
     /// Only if idp is heard again.
     Away,
+}
+
+/// Whose sessions go on.
+fn goes_on(sessions: &BTreeMap<String, Session>) -> impl Iterator<Item = &String> {
+    let on = sessions.values().filter(|one| one.state != Stage::Ended);
+    on.map(|one| &one.sub)
+}
+
+/// Everybody once, in order.
+fn each(subs: impl IntoIterator<Item = String>) -> BTreeSet<String> {
+    let subs = subs.into_iter();
+    subs.filter(|sub| !sub.is_empty()).collect()
 }
 
 impl Kept {
@@ -518,6 +550,15 @@ impl Kept {
             };
             self.set(&one.sub, state, claims, p.number, now);
         }
+        if q.all {
+            // Whom the program did not tell and idp does not name is not
+            // connected any more.
+            let named = p.accounts.iter().map(|one| &one.sub);
+            let named: BTreeSet<_> = named.chain(goes_on(&self.sessions)).collect();
+            self.accounts.retain(|sub, one| {
+                named.contains(sub) || one.state == Word::Asked || !judged(one.number)
+            });
+        }
         if !same || p.number > self.number {
             self.number = p.number;
         }
@@ -527,12 +568,22 @@ impl Kept {
         Outcome::default()
     }
 
-    pub fn holds(&self) -> Holds {
+    pub fn holds(&self, program: Said) -> Holds {
         let sessions = self.sessions.iter();
         let sessions = sessions.filter(|(_, one)| one.state != Stage::Ended);
+        let all = program.accounts.is_some();
+        let known = self.accounts.iter();
+        let known = known.filter(|(_, one)| !all || one.state == Word::Asked);
+        let accounts = known.map(|(sub, _)| sub).chain(goes_on(&self.sessions));
+        let accounts = accounts
+            .cloned()
+            .chain(program.accounts.into_iter().flatten());
         Holds {
             sessions: sessions.map(|(sid, _)| sid.clone()).collect(),
-            accounts: self.accounts.keys().cloned().collect(),
+            accounts: each(accounts),
+            all_accounts: all,
+            administrators: program.administrators.map(each),
+            kept_here: program.kept_here,
         }
     }
 
@@ -737,6 +788,8 @@ mod tests {
         #[serde(default, deserialize_with = "there")]
         claims: Option<Value>,
         due: Option<bool>,
+        #[serde(default)]
+        said: Said,
         holds: Option<Holds>,
     }
 
@@ -788,6 +841,7 @@ mod tests {
                 at: now,
                 stream: s.stream.clone(),
                 number: s.number,
+                all: false,
             });
             let want = Outcome {
                 ack: self.ack.clone(),
@@ -825,7 +879,7 @@ mod tests {
             } else if let Some(due) = self.due {
                 assert_eq!(s.due(now), due);
             } else if let Some(holds) = &self.holds {
-                assert_eq!(s.holds(), *holds);
+                assert_eq!(s.holds(self.said.clone()), *holds);
             } else {
                 panic!("nothing happens");
             }

@@ -266,6 +266,23 @@
       {"now": 1000001, "due": false},
       {"now": 1000001, "account": "dan", "is": "closed"}
     ], "then": {"accounts": {"ada": "open", "bob": "open", "dan": "unknown", "eve": "closed"}}},
+    {"says": "what the program knows itself goes along, and whoever is signed in is always there", "steps": [
+      {"now": 1000001, "said": {"accounts": ["dan", "ada", "", "dan"], "administrators": ["dan", "ada", "dan"], "kept_here": 12}, "holds": {"sessions": ["s-ada", "s-bob"], "accounts": ["ada", "bob", "dan"], "all_accounts": true, "administrators": ["ada", "dan"], "kept_here": 12}},
+      {"now": 1000001, "said": {"accounts": [], "administrators": [], "kept_here": 0}, "holds": {"sessions": ["s-ada", "s-bob"], "accounts": ["ada", "bob"], "all_accounts": true, "administrators": [], "kept_here": 0}},
+      {"now": 1000001, "forget": "s-ada"},
+      {"now": 1000001, "ask": "eva"},
+      {"now": 1000001, "said": {"accounts": []}, "holds": {"sessions": ["s-bob"], "accounts": ["bob", "eva"], "all_accounts": true}},
+      {"now": 1000001, "said": {"administrators": ["ada"]}, "holds": {"sessions": ["s-bob"], "accounts": ["ada", "bob", "eva", "eve"], "administrators": ["ada"]}}
+    ], "then": {"accounts": {"ada": "open", "bob": "open", "eva": "asked", "eve": "closed"}}},
+    {"says": "after a full list, whom idp does not name any more is forgotten, except who came in between", "steps": [
+      {"now": 1000001, "asked": {"at": 1000001, "stream": "st", "number": 10}, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "account-enabled", "sub": "new"}]}, "ack": ["e11"]},
+      {"now": 1000001, "ask": "dan"},
+      {"now": 1000002, "asked": {"at": 1000000, "stream": "st", "number": 10, "all": true}, "picture": {"stream": "st", "epoch": 7, "number": 10, "sessions": [{"sid": "s-ada", "sub": "ada", "acr": "1", "live": true}], "accounts": [{"sub": "bob", "state": "open"}]}},
+      {"now": 1000002, "account": "eve", "is": "rests", "known": false}
+    ], "then": {"number": 11, "accounts": {"ada": "open", "bob": "open", "dan": "asked", "new": "open"}}},
+    {"says": "without one nobody is", "steps": [
+      {"now": 1000001, "picture": {"stream": "st", "epoch": 7, "number": 10, "sessions": [], "accounts": []}}
+    ], "then": {"accounts": {"ada": "open", "bob": "open", "eve": "closed"}}},
     {"says": "compared after an hour of silence, and once a day", "steps": [
       {"now": 1003600, "due": false},
       {"now": 1003601, "due": true},

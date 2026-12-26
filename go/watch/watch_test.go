@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net/netip"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -110,6 +112,11 @@ func provider(t *testing.T, s oidctest.Switches) *oidctest.Provider {
 
 func begin(t *testing.T, there *oidctest.Provider, store idpkit.KeyStore, later int64, change func(*watch.Settings)) *program {
 	t.Helper()
+	return beginWith(t, there, watch.Program{}, store, later, change)
+}
+
+func beginWith(t *testing.T, there *oidctest.Provider, says watch.Program, store idpkit.KeyStore, later int64, change func(*watch.Settings)) *program {
+	t.Helper()
 	p := &program{t: t, there: there, log: &lines{}}
 	p.later.Store(later)
 	var err error
@@ -123,7 +130,7 @@ func begin(t *testing.T, there *oidctest.Provider, store idpkit.KeyStore, later 
 	var ctx context.Context
 	ctx, p.stop = context.WithCancel(t.Context())
 	clock := func() int64 { return time.Now().Unix() + p.later.Load() }
-	if p.Watch, err = watch.StartWith(ctx, s, store, 1200*time.Millisecond, clock); err != nil {
+	if p.Watch, err = watch.StartWith(ctx, s, says, store, 1200*time.Millisecond, clock); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -592,6 +599,91 @@ func TestAccounts(t *testing.T) {
 	account("nobody", watch.Closed)
 }
 
+// Typed in the program's own page, moved, and back again: each is a sign-in like
+// any other.
+func TestAccountsFromServices(t *testing.T) {
+	t.Parallel()
+	there := provider(t, oidctest.Switches{})
+	p := started(t, there, &row{})
+	types := func() idpkit.Typed {
+		t.Helper()
+		typed, err := p.signIn.SignInHere(t.Context(), idpkit.Typing{
+			Address: "ada@example.org", Password: idpkit.NewPassword(oidctest.Password), From: netip.MustParseAddr("192.0.2.7"),
+		})
+		if err != nil || typed.Person == nil {
+			t.Fatalf("%+v, %v", typed, err)
+		}
+		return typed
+	}
+	typed := types()
+	refused(t, p.Confirm(t.Context(), typed.Trip, *typed.Person), "ok", "")
+	p.is(typed.Person.Session, watch.Standing{Is: watch.Goes, Sensitive: true})
+	for _, wish := range []idpkit.Wish{idpkit.ToMove(idpkit.Moving{Name: "Ada"}), idpkit.ToSeparate("sub-1")} {
+		address, trip, err := p.signIn.Begin(t.Context(), wish)
+		if err != nil {
+			t.Fatal(err)
+		}
+		who, err := p.signIn.Finish(t.Context(), trip, there.Visit(address))
+		if err != nil || who.Purpose != trip.Purpose {
+			t.Fatalf("%+v, %v", who, err)
+		}
+		refused(t, p.Confirm(t.Context(), trip, who), "ok", "")
+	}
+	there.Set(oidctest.Switches{Events: oidctest.Events{Announce: map[string]string{"sub": "sub-2"}}})
+	typed = types()
+	refused(t, p.Confirm(t.Context(), typed.Trip, *typed.Person), "unconfirmed", "idp has announced somebody else for this sign-in")
+}
+
+func TestWhatTheProgramSays(t *testing.T) {
+	t.Parallel()
+	there := provider(t, oidctest.Switches{})
+	type list struct {
+		accounts, administrators []string
+		err                      error
+	}
+	var now atomic.Pointer[list]
+	now.Store(&list{err: errors.New("no database")})
+	three := 3
+	p := beginWith(t, there, watch.Program{
+		Accounts:       func(context.Context) ([]string, error) { return now.Load().accounts, now.Load().err },
+		Administrators: func(context.Context) ([]string, error) { return now.Load().administrators, nil },
+		KeptHere:       func(context.Context) (int, error) { return three, nil },
+	}, &row{}, 0, nil)
+	p.log.waitFor(t, "no news about sessions: the program cannot say its accounts: no database")
+	now.Store(&list{})
+	p.log.waitFor(t, "sessions are compared with idp")
+	said := func(want oidctest.Compared) {
+		t.Helper()
+		want.AllAccounts, want.KeptHere = true, &three
+		until(t, func() string { return fmt.Sprintf("the program said %+v, want %+v", there.Compared(), want) },
+			func() bool { return reflect.DeepEqual(there.Compared(), want) })
+	}
+	said(oidctest.Compared{Sessions: []string{}, Accounts: []string{}, Administrators: []string{}})
+
+	who := p.signs()
+	before := there.Asked("/events/compare")
+	now.Store(&list{accounts: []string{"sub-2"}, administrators: []string{who.Subject}})
+	for range 100 {
+		p.Changed()
+	}
+	said(oidctest.Compared{Sessions: []string{who.Session}, Accounts: []string{who.Subject, "sub-2"}, Administrators: []string{who.Subject}})
+	time.Sleep(1500 * time.Millisecond)
+	if again := there.Asked("/events/compare") - before; again != 1 {
+		t.Errorf("compared %d times for one change", again)
+	}
+
+	// Separated: idp and the watch forget it.
+	there.EndSession(who.Session)
+	p.becomes(who.Session, watch.Over)
+	if p.Claims(who.Subject) == nil {
+		t.Error("nothing is known about them")
+	}
+	now.Store(&list{accounts: []string{"sub-2"}})
+	p.Changed()
+	said(oidctest.Compared{Sessions: []string{}, Accounts: []string{"sub-2"}, Administrators: []string{}})
+	until(t, func() string { return "the watch still knows them" }, func() bool { return p.Claims(who.Subject) == nil })
+}
+
 func TestConnected(t *testing.T) {
 	t.Parallel()
 	there := provider(t, oidctest.Switches{})
@@ -601,7 +693,7 @@ func TestConnected(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &program{t: t, there: there, log: &lines{}}
-	if p.Watch, err = watch.With(t.Context(), idp, &row{}, slog.New(p.log)); err != nil {
+	if p.Watch, err = watch.With(t.Context(), idp, watch.Program{}, &row{}, slog.New(p.log)); err != nil {
 		t.Fatal(err)
 	}
 	if s := p.State(); s != (watch.State{}) {
@@ -635,7 +727,7 @@ func TestSettings(t *testing.T) {
 	} {
 		s := good
 		change(&s)
-		if _, err := watch.Start(t.Context(), s, &row{}); err == nil || !strings.HasPrefix(err.Error(), says) {
+		if _, err := watch.Start(t.Context(), s, watch.Program{}, &row{}); err == nil || !strings.HasPrefix(err.Error(), says) {
 			t.Errorf("%s: %v", says, err)
 		}
 	}

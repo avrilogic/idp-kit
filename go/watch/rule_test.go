@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
-	"slices"
 	"testing"
 )
 
@@ -35,6 +34,7 @@ type step struct {
 	Known     *bool
 	Claims    json.RawMessage
 	Due       *bool
+	Said      said
 	Holds     *holds
 }
 
@@ -211,7 +211,7 @@ func (c *step) play(t *testing.T, number int, s *state, kept []byte) {
 			t.Errorf("step %d: due is %v", number, got)
 		}
 	case c.Holds != nil:
-		if got := s.holds(); !slices.Equal(got.Sessions, c.Holds.Sessions) || !slices.Equal(got.Accounts, c.Holds.Accounts) {
+		if got := s.holds(c.Said); !reflect.DeepEqual(got, *c.Holds) {
 			t.Errorf("step %d: holds %+v, want %+v", number, got, *c.Holds)
 		}
 	default:

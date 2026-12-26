@@ -172,7 +172,10 @@ func (l *link) turn(ctx context.Context) (news bool, why string, err error) {
 	}); err != nil {
 		return false, "", err
 	}
-	if l.compare = l.compare || due; l.compare {
+	if l.changed.Swap(false) || due {
+		l.compare = true
+	}
+	if l.compare {
 		why, err = l.see(ctx)
 		return true, why, err
 	}
@@ -407,8 +410,14 @@ func (l *link) see(ctx context.Context) (why string, err error) {
 		}
 		l.ack, l.errs = nil, nil
 	}
+	said, err := l.program.says(ctx)
+	if err != nil {
+		return "", err
+	}
 	q, s := l.question()
-	answer, err := l.ask(ctx, l.about.Compare, s.holds(), wait+web.Patience, maxPicture)
+	holds := s.holds(said)
+	q.All = holds.All
+	answer, err := l.ask(ctx, l.about.Compare, holds, wait+web.Patience, maxPicture)
 	if err != nil {
 		return "", err
 	}

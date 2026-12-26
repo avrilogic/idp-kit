@@ -8,7 +8,7 @@
 //! # async fn example(idp: Idp, log: Log, store: impl KeyStore, trip: Trip, person: Person) -> Result<(), Box<dyn std::error::Error>> {
 //! // Beside the guard, over the same connection. The store is one text more in
 //! // the program's database.
-//! let watch = Watch::with(&idp, store, log).await?;
+//! let watch = Watch::with(&idp, (), store, log).await?;
 //!
 //! // In the callback, after `finish` and before the program begins a session.
 //! // The error is a `Refusal`, as from `finish`: nobody is signed in.
@@ -32,11 +32,13 @@
 mod event;
 mod keeper;
 mod link;
+mod program;
 mod rule;
 #[cfg(all(test, feature = "testing"))]
 mod tests;
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -49,6 +51,8 @@ use crate::provider::refuse;
 use crate::web::{self, Ways, clean};
 use crate::{Idp, KeyStore, Kind, Log, Person, Refusal, Secret, Trip, Wrong};
 use keeper::Keeper;
+pub use program::Program;
+use program::Says;
 use rule::{Callback, Kept, Verdict};
 
 /// How the program reaches idp, if it is not connected by [`Idp`].
@@ -186,6 +190,7 @@ type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
 
 struct Inner {
     kept: Keeper,
+    program: Box<dyn Says>,
     /// Others in tests.
     confirm: Duration,
     clock: Clock,
@@ -194,6 +199,8 @@ struct Inner {
     look: Notify,
     /// Somebody asks for an account that idp has to be asked for.
     asks: Notify,
+    /// The program says something else than when it compared last.
+    changed: AtomicBool,
 }
 
 impl Inner {
@@ -201,8 +208,8 @@ impl Inner {
         self.trouble.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Sees what other processes of the program have written, and that time has
-    /// passed.
+    /// Sees what other processes of the program have written, that time has
+    /// passed, and that the program has something to say.
     async fn look_around(&self, ways: Ways) {
         let mut rested = false;
         loop {
@@ -215,6 +222,9 @@ impl Inner {
             if rests != rested {
                 rested = rests;
                 self.kept.ring();
+            }
+            if self.changed.load(Ordering::Relaxed) {
+                self.asks.notify_one();
             }
         }
     }
@@ -242,8 +252,22 @@ impl Watch {
     /// # Errors
     ///
     /// A store that cannot be read.
-    pub async fn with(idp: &Idp, store: impl KeyStore, log: Log) -> Result<Watch, Wrong> {
-        Watch::by(idp.ways(), log, store, CONFIRM, Box::new(web::clock)).await
+    pub async fn with(
+        idp: &Idp,
+        program: impl Program,
+        store: impl KeyStore,
+        log: Log,
+    ) -> Result<Watch, Wrong> {
+        let program = Box::new(program);
+        Watch::by(
+            idp.ways(),
+            log,
+            program,
+            store,
+            CONFIRM,
+            Box::new(web::clock),
+        )
+        .await
     }
 
     /// The same for a program whose settings somebody carried to it.
@@ -251,12 +275,18 @@ impl Watch {
     /// # Errors
     ///
     /// Settings that cannot work, or a store that cannot be read.
-    pub async fn start(settings: Settings, store: impl KeyStore) -> Result<Watch, Wrong> {
-        Watch::fixed(settings, store, CONFIRM, Box::new(web::clock)).await
+    pub async fn start(
+        settings: Settings,
+        program: impl Program,
+        store: impl KeyStore,
+    ) -> Result<Watch, Wrong> {
+        let program = Box::new(program);
+        Watch::fixed(settings, program, store, CONFIRM, Box::new(web::clock)).await
     }
 
     async fn fixed(
         settings: Settings,
+        program: Box<dyn Says>,
         store: impl KeyStore,
         confirm: Duration,
         clock: Clock,
@@ -272,23 +302,26 @@ impl Watch {
         web::fits("issuer", &issuer)?;
         let issuer = issuer.trim_end_matches('/').to_owned();
         let ways = web::fixed(&address, client_id, client_secret, ca.as_deref(), issuer)?;
-        Watch::by(ways, log, store, confirm, clock).await
+        Watch::by(ways, log, program, store, confirm, clock).await
     }
 
     async fn by(
         ways: Ways,
         log: Log,
+        program: Box<dyn Says>,
         store: impl KeyStore,
         confirm: Duration,
         clock: Clock,
     ) -> Result<Watch, Wrong> {
         let inner = Arc::new(Inner {
             kept: Keeper::new(store, log).await.map_err(Wrong)?,
+            program,
             confirm,
             clock,
             trouble: Mutex::default(),
             look: Notify::new(),
             asks: Notify::new(),
+            changed: AtomicBool::new(false),
         });
         let asks = tokio::spawn(link::run(inner.clone(), ways.clone()));
         let looks = tokio::spawn({
@@ -400,7 +433,8 @@ impl Watch {
     }
 
     /// Says that a session has ended here: somebody signed out in the program.
-    /// idp ends its own with the next comparison, a day later at most.
+    /// idp ends its own with the next comparison, a day later at most, or soon
+    /// after [`changed`](Watch::changed).
     ///
     /// # Errors
     ///
@@ -409,6 +443,13 @@ impl Watch {
         let now = (self.inner.clock)();
         let done = self.inner.kept.change(|s| s.end(sid, now)).await;
         done.map_err(Wrong)
+    }
+
+    /// Says that [`Program`] says something else than before: an account was
+    /// connected or separated, or somebody administers something or no more. The
+    /// watch compares within a second or two, once for all changes until then.
+    pub fn changed(&self) {
+        self.inner.changed.store(true, Ordering::Relaxed);
     }
 
     /// What idp said last about an account. None: nothing yet.

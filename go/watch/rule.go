@@ -254,11 +254,13 @@ func (s *state) apply(e event, now int64) {
 	}
 }
 
-// question is when idp was asked, by our own clock, and what we had then.
+// question is when idp was asked, by our own clock, and what it was told.
 type question struct {
 	At     int64  `json:"at"`
 	Stream string `json:"stream"`
 	Number int64  `json:"number"`
+	// All: idp was told every account that the program connects with it.
+	All bool `json:"all"`
 }
 
 // heard is what idp answers when it is asked for events.
@@ -359,7 +361,7 @@ func (s *state) see(q question, p picture, now int64) outcome {
 	}
 	// What is newer than the picture is not judged by it.
 	judged := func(number int64) bool { return !same || number <= p.Number }
-	there := map[string]bool{}
+	there, goesOn, named := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, one := range p.Sessions {
 		there[one.Sid] = true
 		ours, known := s.Sessions[one.Sid]
@@ -374,9 +376,12 @@ func (s *state) see(q question, p picture, now int64) outcome {
 	for sid, one := range s.Sessions {
 		if !there[sid] && judged(one.Number) {
 			s.end(sid, now)
+		} else if one.State != ended {
+			goesOn[one.Sub] = true
 		}
 	}
 	for _, one := range p.Accounts {
+		named[one.Sub] = true
 		ours := s.Accounts[one.Sub]
 		if !judged(ours.Number) {
 			continue
@@ -387,6 +392,13 @@ func (s *state) see(q question, p picture, now int64) outcome {
 		}
 		s.set(one.Sub, one.State, claims, p.Number, now)
 	}
+	if q.All {
+		// Whom the program did not tell and idp does not name is not connected any
+		// more.
+		maps.DeleteFunc(s.Accounts, func(sub string, one account) bool {
+			return !named[sub] && !goesOn[sub] && one.State != asked && judged(one.Number)
+		})
+	}
 	if !same || p.Number > s.Number {
 		s.Number = p.Number
 	}
@@ -395,24 +407,50 @@ func (s *state) see(q question, p picture, now int64) outcome {
 	return outcome{}
 }
 
-// holds is what the program tells idp when it compares: a session that is not
-// among them ends there, too.
-type holds struct {
-	Sessions []string `json:"sessions"`
-	Accounts []string `json:"accounts"`
+// said is what the program knows itself. Nil: it does not say.
+type said struct {
+	Accounts       []string `json:"accounts"`
+	Administrators []string `json:"administrators"`
+	KeptHere       *int     `json:"kept_here"`
 }
 
-func (s *state) holds() holds {
-	h := holds{[]string{}, slices.Sorted(maps.Keys(s.Accounts))}
-	for _, sid := range slices.Sorted(maps.Keys(s.Sessions)) {
-		if s.Sessions[sid].State != ended {
-			h.Sessions = append(h.Sessions, sid)
+// holds is what the program tells idp when it compares: a session that is not
+// among them ends there, too, and with All an account is forgotten.
+type holds struct {
+	Sessions       []string `json:"sessions"`
+	Accounts       []string `json:"accounts"`
+	All            bool     `json:"all_accounts,omitempty"`
+	Administrators []string `json:"administrators,omitzero"`
+	KeptHere       *int     `json:"kept_here,omitempty"`
+}
+
+func (s *state) holds(program said) holds {
+	h := holds{
+		Sessions: []string{}, All: program.Accounts != nil,
+		Administrators: each(program.Administrators), KeptHere: program.KeptHere,
+	}
+	accounts := slices.Clone(program.Accounts)
+	for sub, one := range s.Accounts {
+		if !h.All || one.State == asked {
+			accounts = append(accounts, sub)
 		}
 	}
-	if h.Accounts == nil {
-		h.Accounts = []string{}
+	for sid, one := range s.Sessions {
+		if one.State != ended {
+			h.Sessions = append(h.Sessions, sid)
+			accounts = append(accounts, one.Sub)
+		}
 	}
+	slices.Sort(h.Sessions)
+	h.Accounts = each(append([]string{}, accounts...))
 	return h
+}
+
+// each is everybody once, in order.
+func each(subs []string) []string {
+	subs = slices.DeleteFunc(slices.Clone(subs), func(sub string) bool { return sub == "" })
+	slices.Sort(subs)
+	return slices.Compact(subs)
 }
 
 // due: it is time to compare, though nothing is missing.
