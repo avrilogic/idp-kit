@@ -113,7 +113,8 @@ mod tests {
         assert_eq!(key.public(), again.public());
         assert_ne!(key.public(), OwnKey::new().unwrap().public());
         let public = key.public();
-        let names: Vec<&String> = public.as_object().unwrap().keys().collect();
+        let mut names: Vec<&String> = public.as_object().unwrap().keys().collect();
+        names.sort();
         assert_eq!(names, ["crv", "kty", "x", "y"]);
         assert!(!format!("{key:?}").contains(key.text()));
         assert!(OwnKey::read("geheim").is_err());
