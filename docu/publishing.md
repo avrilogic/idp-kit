@@ -11,7 +11,7 @@ A project whose code is for strangers cannot use the kit from there. Before the 
 
 ```sh
 GOPROXY=https://code.jeanavril.com/api/packages/jean/go,https://proxy.golang.org,direct \
-GONOSUMDB=code.jeanavril.com go get code.jeanavril.com/jean/idp-kit/go@v0.4.0
+GONOSUMDB=code.jeanavril.com go get code.jeanavril.com/jean/idp-kit/go@v0.5.0
 ```
 
 **Rust.** `.cargo/config.toml` of the project:
@@ -23,7 +23,7 @@ index = "sparse+https://code.jeanavril.com/api/packages/jean/cargo/"
 
 ```toml
 [dependencies]
-idp-kit = { version = "0.4", registry = "gitea" }
+idp-kit = { version = "0.5", registry = "gitea" }
 ```
 
 ## Releasing
