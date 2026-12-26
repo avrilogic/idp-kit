@@ -36,6 +36,17 @@ func TestSecretsAreNotPrinted(t *testing.T) {
 	}
 }
 
+func TestHost(t *testing.T) {
+	for issuer, want := range map[string]string{
+		"https://id.example.org": "id.example.org", "https://ID.example.org:443/one/": "id.example.org", "http://localhost:8443": "localhost:8443",
+	} {
+		p, err := New(Settings{Issuer: issuer, ClientID: "a", ClientSecret: "b", Redirect: "http://localhost/back"})
+		if err != nil || p.Host() != want {
+			t.Errorf("%s: %s, %v", issuer, p.Host(), err)
+		}
+	}
+}
+
 func TestOnlyGoogleMayLeaveOutTheScheme(t *testing.T) {
 	if len(spellings("https://accounts.google.com")) != 2 || len(spellings("https://id.example")) != 1 {
 		t.Fail()

@@ -514,3 +514,50 @@ func TestTheRightIdpAndNoOther(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 }
+
+// A program that came to its connection in another way does what every other one
+// does, and keeps nothing.
+func TestAConnectionThatIsKnown(t *testing.T) {
+	there := provider(t)
+	_, key, _ := strings.Cut(there.Line(), "key=")
+	port, ca, print := tlsBefore(t, there, "localhost")
+	there.Behind("https://id.test", fmt.Sprintf("https://localhost:%d", port))
+	there.SetCA(string(ca))
+	first, stop := open(t, fmt.Sprintf("https://id.test/#at=localhost:%d&ca=%s&key=%s", port, print, key), about(), &memory{})
+	if first.Connection() != nil {
+		t.Error("connected before it began")
+	}
+	until(t, first, is(idpkit.Connected))
+	c := *first.Connection()
+	stop()
+	if c.Issuer != "https://id.test" || c.ClientID != oidctest.ClientID || c.CA != string(ca) {
+		t.Errorf("%+v", c)
+	}
+	if said := fmt.Sprintf("%v %+v %#v", c, &c, c); strings.Contains(said, string(c.Key)) {
+		t.Error("the key is printed")
+	}
+
+	before := there.Asked(register)
+	c.Address += "/"
+	i, err := idpkit.Known(t.Context(), c, about(), quiet)
+	if err != nil || i.State() != fine {
+		t.Fatal(err)
+	}
+	signIn(t, there, i)
+	asked(t, there, register, before)
+
+	for wrong, change := range map[string]func(*idpkit.Connection){
+		"issuer ":                func(c *idpkit.Connection) { c.Issuer = "id.test" },
+		"address ":               func(c *idpkit.Connection) { c.Address = "http://idp.internal" },
+		"client id: missing":     func(c *idpkit.Connection) { c.ClientID = "" },
+		"the program's own key ": func(c *idpkit.Connection) { c.Key = "geheim" },
+		"connection: with https": func(c *idpkit.Connection) { c.CA = "" },
+		"connection: with http":  func(c *idpkit.Connection) { c.Issuer = "http://localhost" },
+	} {
+		one := c
+		change(&one)
+		if _, err := idpkit.Known(t.Context(), one, about(), quiet); err == nil || !strings.HasPrefix(err.Error(), wrong) {
+			t.Errorf("%s: %v", wrong, err)
+		}
+	}
+}

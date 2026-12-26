@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -66,16 +68,39 @@ func Named(id, secret string) error {
 	return nil
 }
 
+// dialer has two seconds for each of two addresses: it shares its time among
+// those of a name. idp's internal one has two while there are two instances, and
+// one that is silent must not take all the time that the other needs.
+var dialer = &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}
+
+func transport(trust *tls.Config) *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment, DialContext: dialer.DialContext, TLSClientConfig: trust,
+		ForceAttemptHTTP2: true, MaxIdleConns: 100, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: Patience,
+	}
+}
+
+// usual is for everybody who believes the CAs of the system.
+var usual = sync.OnceValue(func() *http.Transport { return transport(nil) })
+
 // Client follows no redirects: one would carry the secret somewhere else. With
 // certificates of a CA, no others are believed.
 func Client(ca *x509.CertPool) *http.Client {
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if ca != nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.TLSClientConfig = &tls.Config{RootCAs: ca}
-		client.Transport = transport
+	if ca == nil {
+		return over(usual())
 	}
-	return client
+	return over(transport(&tls.Config{RootCAs: ca}))
+}
+
+// Blind does not check who answers, and keeps no connection.
+func Blind() *http.Client {
+	t := transport(&tls.Config{InsecureSkipVerify: true})
+	t.DisableKeepAlives = true
+	return over(t)
+}
+
+func over(t *http.Transport) *http.Client {
+	return &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 // Answer is what came back.

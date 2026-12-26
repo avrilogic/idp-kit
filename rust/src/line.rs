@@ -28,8 +28,19 @@ pub(crate) struct Line {
     pub key: Option<Secret>,
 }
 
+const WRONG: &str = "the line: ";
+
 fn wrong<T>(why: &str) -> Result<T, Wrong> {
-    Err(Wrong(format!("the line: {why}")))
+    Err(Wrong(format!("{WRONG}{why}")))
+}
+
+impl Wrong {
+    /// If it is a line that cannot be read, and no other trouble with it: which
+    /// part is wrong, without its content.
+    #[must_use]
+    pub fn line(&self) -> Option<&str> {
+        self.0.strip_prefix(WRONG)
+    }
 }
 
 fn once<T>(field: &mut Option<T>, name: &str, value: T) -> Result<(), Wrong> {
@@ -125,6 +136,11 @@ impl Line {
         }
     }
 
+    /// One that the kit wrote itself: if it is wrong, the store is.
+    pub fn kept(text: &str) -> Result<Line, Wrong> {
+        Line::read(text).map_err(|e| Wrong(format!("the store: {e}")))
+    }
+
     /// The line again, with the pairing key only if it is still needed.
     pub fn write(&self, with_key: bool) -> String {
         let mut parts = vec![];
@@ -176,6 +192,7 @@ mod tests {
                 Ok(line) => line,
                 Err(e) => {
                     assert_eq!(e.to_string(), case.wrong, "{}", case.name);
+                    assert!(e.line().is_some_and(|says| case.wrong.ends_with(says)));
                     continue;
                 }
             };

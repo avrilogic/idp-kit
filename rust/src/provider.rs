@@ -110,6 +110,15 @@ impl Provider {
     pub fn issuer(&self) -> &str {
         &self.issuer
     }
+
+    /// The part of it that people know: "Sign in with id.example.org". With its
+    /// port, if it has one of its own.
+    #[must_use]
+    pub fn host(&self) -> String {
+        let origin = crate::idp::host(&self.issuer);
+        let name = origin.split_once("://").map(|(_, name)| name.to_owned());
+        name.unwrap_or(origin)
+    }
 }
 
 impl Provider {

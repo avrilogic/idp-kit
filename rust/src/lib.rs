@@ -49,7 +49,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-pub use idp::{About, Accounts, Idp, KeyStore, State, Trouble, Why, usable};
+pub use idp::{About, Accounts, Connection, Idp, KeyStore, State, Trouble, Why, usable};
 pub use provider::Provider;
 pub use typed::{Change, Changed, Password, Typed, Typing};
 
@@ -69,6 +69,14 @@ pub struct Settings {
 /// A text that cannot be printed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
+
+impl Secret {
+    /// The text itself, for whoever has to send or keep it.
+    #[must_use]
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
 
 impl<T: Into<String>> From<T> for Secret {
     fn from(s: T) -> Self {

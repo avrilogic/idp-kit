@@ -3,7 +3,6 @@ package idpkit
 import (
 	"crypto/sha256"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -27,8 +26,17 @@ type line struct {
 	Key Secret
 }
 
+// WrongLine is the error for a line that cannot be read, and for no other
+// trouble with it.
+type WrongLine struct {
+	// Says is which part is wrong, without its content.
+	Says string
+}
+
+func (w *WrongLine) Error() string { return "the line: " + w.Says }
+
 func wrongLine(format string, args ...any) error {
-	return errors.New("the line: " + fmt.Sprintf(format, args...))
+	return &WrongLine{fmt.Sprintf(format, args...)}
 }
 
 // origin is what of an address says whose it is.
@@ -131,6 +139,15 @@ func readLine(text string) (line, error) {
 		return line{}, wrongLine("at is missing")
 	case len(l.CA) == 0:
 		return line{}, wrongLine("ca is missing; without it nobody knows whether it is idp that answers")
+	}
+	return l, nil
+}
+
+// keptLine is one that the kit wrote itself: if it is wrong, the store is.
+func keptLine(text string) (line, error) {
+	l, err := readLine(text)
+	if err != nil {
+		return line{}, storeError(err)
 	}
 	return l, nil
 }

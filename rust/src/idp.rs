@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
@@ -216,6 +216,80 @@ impl fmt::Debug for Idp {
 struct Held {
     state: State,
     provider: Option<Arc<Provider>>,
+    connection: Option<Connection>,
+}
+
+/// One that stands: where idp is, and who the program is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connection {
+    /// idp's name, as it stands in all tokens.
+    pub issuer: String,
+    /// Where programs ask.
+    pub address: String,
+    /// What the program is called at idp.
+    pub client_id: String,
+    /// The private key that idp knows the program by: P-256 as PKCS #8, in
+    /// base64url without padding.
+    pub key: Secret,
+    /// The certificate of idp's own CA, as PEM: one, or two while it is changed.
+    /// None only with http, on this machine.
+    pub ca: Option<String>,
+}
+
+impl Connection {
+    fn kept(self, redirect: &str) -> Result<String, Wrong> {
+        web::fits("issuer", &self.issuer)?;
+        web::fits("address", &self.address)?;
+        if self.client_id.is_empty() {
+            return Err(Wrong("client id: missing".into()));
+        }
+        OwnKey::read(&self.key.0)?;
+        let ca = self.ca.unwrap_or_default();
+        let prints = certificates(ca.as_bytes()).into_iter();
+        let line = Line {
+            issuer: host(&self.issuer),
+            at: host(&self.address),
+            ca: prints.map(|(der, _)| Sha256::digest(der).into()).collect(),
+            key: None,
+        };
+        // What cannot be a line is none.
+        if Line::read(&line.write(false)).ok().as_ref() != Some(&line) {
+            let why = "connection: with https it needs idp's internal address and one or two certificates of its CA, with http neither";
+            return Err(Wrong(why.into()));
+        }
+        let kept = Kept {
+            format: FORMAT,
+            now: Some(Connected {
+                line: line.write(false),
+                used: None,
+                key: self.key.0,
+                client_id: self.client_id,
+                ca,
+                redirect: redirect.to_owned(),
+            }),
+            ..Kept::default()
+        };
+        serde_json::to_string(&kept).map_err(|e| Wrong(e.to_string()))
+    }
+}
+
+/// The store of a program that keeps its connection itself.
+struct InMemory(Mutex<String>);
+
+impl KeyStore for InMemory {
+    async fn load(&self) -> Result<Option<String>, StoreError> {
+        let text = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Some(text.clone()))
+    }
+
+    async fn swap(&self, before: Option<&str>, after: &str) -> Result<bool, StoreError> {
+        let mut text = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = before == Some(text.as_str());
+        if same {
+            after.clone_into(&mut text);
+        }
+        Ok(same)
+    }
 }
 
 type Order = (Line, oneshot::Sender<Result<State, Wrong>>);
@@ -243,6 +317,7 @@ impl Idp {
         let (held, held_here) = watch::channel(Held {
             state: State::Off,
             provider: None,
+            connection: None,
         });
         let (ways, ways_here) = watch::channel(None);
         let mut worker = Worker {
@@ -271,6 +346,24 @@ impl Idp {
             orders,
             task: tokio::spawn(worker.run(inbox)),
         })
+    }
+
+    /// [`open`](Idp::open) for a program that came to its connection in another
+    /// way than by a line. Nothing is kept: the program does that itself.
+    ///
+    /// # Errors
+    ///
+    /// A part of it that cannot be used.
+    pub async fn known(connection: Connection, about: About, log: Log) -> Result<Idp, Wrong> {
+        let kept = connection.kept(&about.redirect)?;
+        Idp::open(None, about, InMemory(Mutex::new(kept)), log).await
+    }
+
+    /// The connection of this moment, for a program that has to show it to a part
+    /// of its own. None: it is not connected.
+    #[must_use]
+    pub fn connection(&self) -> Option<Connection> {
+        self.held.borrow().connection.clone()
     }
 
     /// Where the connection stands.
@@ -495,7 +588,7 @@ impl<S: KeyStore> Worker<S> {
         let Some(line) = line else { return Ok(None) };
         let mut other = false;
         if let Some(now) = &self.kept.now {
-            let known = Line::read(&now.line)?;
+            let known = Line::kept(&now.line)?;
             other = known.issuer != line.issuer && !brings_new_key(now, &line);
         }
         if other {
@@ -537,7 +630,7 @@ impl<S: KeyStore> Worker<S> {
                 });
                 // Another way only if it is one: a provider remembers things.
                 if !same {
-                    let line = Line::read(&now.line)?;
+                    let line = Line::kept(&now.line)?;
                     let way = Arc::new(Way {
                         http: trusting(&now.ca)?,
                         at: line.at,
@@ -551,6 +644,13 @@ impl<S: KeyStore> Worker<S> {
                     self.held.send_replace(Held {
                         state: State::Connected(now.client_id.clone()),
                         provider: Some(Arc::new(provider)),
+                        connection: Some(Connection {
+                            issuer: way.issuer.clone(),
+                            address: way.at.clone(),
+                            client_id: now.client_id.clone(),
+                            key: now.key.as_str().into(),
+                            ca: Some(now.ca.clone()).filter(|ca| !ca.is_empty()),
+                        }),
                     });
                     self.ways.send_replace(Some(way));
                 }
@@ -568,6 +668,7 @@ impl<S: KeyStore> Worker<S> {
         self.held.send_replace(Held {
             state,
             provider: None,
+            connection: None,
         });
         Ok(())
     }
@@ -636,7 +737,7 @@ impl<S: KeyStore> Worker<S> {
         let connected = self.ways.borrow().is_some();
         let same = match &self.kept.now {
             Some(now) if !brings_new_key(now, &line) => {
-                let known = Line::read(&now.line)?;
+                let known = Line::kept(&now.line)?;
                 let elsewhere = (&known.at, &known.ca) != (&line.at, &line.ca);
                 known.issuer == line.issuer && (connected || elsewhere)
             }
@@ -671,7 +772,7 @@ impl<S: KeyStore> Worker<S> {
 
     /// Tries a line.
     async fn pair(&mut self, next: Begun) -> Result<State, Wrong> {
-        let line = Line::read(&next.line)?;
+        let line = Line::kept(&next.line)?;
         let key = OwnKey::read(&next.key)?;
         let said = self.knock(&line, &key, line.key.as_ref(), None).await;
         self.every = Duration::ZERO;
@@ -749,7 +850,7 @@ impl<S: KeyStore> Worker<S> {
             self.show(None)?;
             return Ok(self.held.borrow().state.clone());
         };
-        let line = Line::read(&now.line)?;
+        let line = Line::kept(&now.line)?;
         let key = OwnKey::read(&now.key)?;
         match self.knock(&line, &key, None, Some(&now.client_id)).await {
             Said::Later(why) => return Ok(self.hindered(why)),
@@ -901,7 +1002,7 @@ impl<S: KeyStore> Worker<S> {
 
 impl Connected {
     fn ca_is_missing(&self) -> Result<bool, Wrong> {
-        Ok(self.ca.is_empty() && !Line::read(&self.line)?.ca.is_empty())
+        Ok(self.ca.is_empty() && !Line::kept(&self.line)?.ca.is_empty())
     }
 }
 
@@ -912,7 +1013,7 @@ fn brings_new_key(now: &Connected, line: &Line) -> bool {
 
 /// The same idp at another internal address or with another CA.
 fn moved(now: &mut Connected, line: &Line) -> Result<(), Wrong> {
-    let known = Line::read(&now.line)?;
+    let known = Line::kept(&now.line)?;
     if (&known.at, &known.ca) != (&line.at, &line.ca) {
         (now.line, now.ca) = (line.write(false), String::new());
     }
@@ -920,7 +1021,7 @@ fn moved(now: &mut Connected, line: &Line) -> Result<(), Wrong> {
 }
 
 /// The part of an address that says whose it is.
-fn host(address: &str) -> String {
+pub(crate) fn host(address: &str) -> String {
     let url = Url::parse(address);
     url.map_or_else(|_| clean(address), |u| u.origin().ascii_serialization())
 }

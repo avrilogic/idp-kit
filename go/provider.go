@@ -60,6 +60,13 @@ func (p *Provider) Format(f fmt.State, _ rune) {
 // linked with belongs to it.
 func (p *Provider) Issuer() string { return p.issuer }
 
+// Host is the part of it that people know: "Sign in with id.example.org". With
+// its port, if it has one of its own.
+func (p *Provider) Host() string {
+	_, name, _ := strings.Cut(host(p.issuer), "://")
+	return name
+}
+
 // about is what the provider says about itself (OpenID Connect Discovery 1.0).
 type about struct {
 	Issuer      string   `json:"issuer"`

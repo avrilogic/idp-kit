@@ -9,8 +9,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use idp_kit::guard::{Account, Guard, Mode, Now, Store, StoreError};
 use idp_kit::testing::{CLIENT_ID, CODE, PASSWORD, Switches, TestProvider};
 use idp_kit::{
-    About, Accounts, Change, Changed, Idp, KeyStore, Kind, Log, State, Trouble, Typed, Typing, Why,
-    Wish,
+    About, Accounts, Change, Changed, Connection, Idp, KeyStore, Kind, Log, State, Trouble, Typed,
+    Typing, Why, Wish,
 };
 use serde::Deserialize;
 use serde_json::Map;
@@ -516,4 +516,54 @@ async fn the_right_idp_and_no_other() {
     // And then that it has the first one again.
     let state = idp.connect(&bare(line(port, &print))).await.unwrap();
     assert_eq!(state, State::Connected(CLIENT_ID.into()));
+}
+
+/// A program that came to its connection in another way does what every other one
+/// does, and keeps nothing.
+#[tokio::test]
+async fn a_connection_that_is_known() {
+    let there = TestProvider::start().await;
+    let key = there.line().split_once("key=").unwrap().1.to_owned();
+    let (port, pem, print) = tls_before(&there, "localhost").await;
+    there.behind("https://id.test", &format!("https://localhost:{port}"));
+    there.set_ca(&pem);
+    let print = URL_SAFE_NO_PAD.encode(print);
+    let line = format!("https://id.test/#at=localhost:{port}&ca={print}&key={key}");
+    let first = open(Some(&line), &Memory::default()).await;
+    connected(&first).await;
+    let good = first.connection().unwrap();
+    drop(first);
+    let is = (&*good.issuer, &*good.client_id);
+    assert_eq!(is, ("https://id.test", CLIENT_ID));
+    assert!(!format!("{good:?} {good:#?}").contains(good.key.reveal()));
+
+    let before = there.asked(REGISTER);
+    let again = Connection {
+        address: format!("{}/", good.address),
+        ..good.clone()
+    };
+    let idp = Idp::known(again, about(), quiet()).await.unwrap();
+    assert_eq!(idp.state(), State::Connected(CLIENT_ID.into()));
+    assert_eq!(idp.connection().as_ref(), Some(&good));
+    assert_eq!(idp.provider().unwrap().host(), "id.test");
+    sign_in(&there, &idp).await;
+    assert_eq!(there.asked(REGISTER), before);
+
+    type Spoil = fn(&mut Connection);
+    let all: [(&str, Spoil); 6] = [
+        ("issuer ", |c| c.issuer = "id.test".into()),
+        ("address ", |c| c.address = "http://idp.internal".into()),
+        ("client id: missing", |c| c.client_id = String::new()),
+        ("the program's own key ", |c| c.key = "geheim".into()),
+        ("connection: with https", |c| c.ca = None),
+        ("connection: with https", |c| {
+            c.issuer = "http://localhost".into();
+        }),
+    ];
+    for (wrong, spoil) in all {
+        let mut one = good.clone();
+        spoil(&mut one);
+        let e = Idp::known(one, about(), quiet()).await.unwrap_err();
+        assert!(e.to_string().starts_with(wrong), "{wrong}: {e}");
+    }
 }

@@ -16,6 +16,10 @@ const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer
 
 /// For one answer.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
+/// Two seconds for each of two addresses: the time is shared among those of a
+/// name. idp's internal one has two while there are two instances, and one that
+/// is silent must not take all the time that the other needs.
+const CONNECT: Duration = Duration::from_secs(4);
 
 /// By the clock on the wall, in seconds since 1970.
 pub(crate) fn clock() -> i64 {
@@ -73,6 +77,7 @@ pub(crate) fn client(more: impl FnOnce(ClientBuilder) -> ClientBuilder) -> Resul
     let client = Client::builder()
         .user_agent(concat!("idp-kit/", env!("CARGO_PKG_VERSION")))
         .timeout(PATIENCE)
+        .connect_timeout(CONNECT)
         // One would carry the secret somewhere else.
         .redirect(reqwest::redirect::Policy::none())
         // What was typed goes there once.
@@ -249,4 +254,47 @@ fn chain(e: &dyn std::error::Error) -> String {
         next = e.source();
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::time::Instant;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpSocket, TcpStream};
+
+    use super::*;
+
+    /// Two instances of idp, and the first one says nothing: nobody there takes
+    /// whoever comes, until there is no room for more.
+    #[tokio::test]
+    async fn the_next_address() {
+        let there = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let there_at = there.local_addr().unwrap();
+        let silent = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 2), there_at.port()));
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind(silent).unwrap();
+        let _nobody = socket.listen(1).unwrap();
+        let mut waiting = vec![];
+        let short = Duration::from_millis(200);
+        while let Ok(Ok(one)) = tokio::time::timeout(short, TcpStream::connect(silent)).await {
+            waiting.push(one);
+        }
+        tokio::spawn(async move {
+            let (mut stream, _) = there.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 1024]).await;
+            let answer = b"HTTP/1.1 204 No Content\r\n\r\n";
+            stream.write_all(answer).await.unwrap();
+        });
+
+        let both = [silent, there_at];
+        let http = client(|c| c.no_proxy().resolve_to_addrs("idp.internal", &both)).unwrap();
+        let start = Instant::now();
+        let request = http.get(format!("http://idp.internal:{}/", there_at.port()));
+        let answer = call(request, 100).await;
+        let took = start.elapsed();
+        assert_eq!(answer.map(|a| a.status), Ok(StatusCode::NO_CONTENT));
+        assert!(took < Duration::from_secs(3), "{took:?}");
+    }
 }

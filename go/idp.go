@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -158,9 +157,10 @@ type Idp struct {
 	ways   *web.Ways
 	orders chan order
 
-	mu       sync.RWMutex
-	state    State
-	provider *Provider
+	mu         sync.RWMutex
+	state      State
+	provider   *Provider
+	connection *Connection
 }
 
 type order struct {
@@ -212,6 +212,95 @@ func Open(ctx context.Context, text string, about About, store KeyStore, log *sl
 	}
 	go w.run(ctx)
 	return i, nil
+}
+
+// Connection is one that stands: where idp is, and who the program is there.
+type Connection struct {
+	// Issuer is idp's name, as it stands in all tokens.
+	Issuer string
+	// Address is where programs ask.
+	Address string
+	// ClientID is what the program is called at idp.
+	ClientID string
+	// Key is the private one that idp knows the program by: P-256 as PKCS #8, in
+	// base64url without padding.
+	Key Secret
+	// CA is the certificate of idp's own CA, as PEM: one, or two while it is
+	// changed. Empty only with http, on this machine.
+	CA string
+}
+
+// Known is [Open] for a program that came to its connection in another way than
+// by a line. Nothing is kept: the program does that itself.
+//
+// The error: a part of it that cannot be used.
+func Known(ctx context.Context, c Connection, about About, log *slog.Logger) (*Idp, error) {
+	kept, err := c.kept(about.Redirect)
+	if err != nil {
+		return nil, err
+	}
+	return Open(ctx, "", about, &inMemory{text: kept}, log)
+}
+
+// Connection is the one of this moment, for a program that has to show it to a
+// part of its own. Nil: it is not connected.
+func (i *Idp) Connection() *Connection {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	if i.connection == nil {
+		return nil
+	}
+	c := *i.connection
+	return &c
+}
+
+func (c Connection) kept(redirect string) ([]byte, error) {
+	for _, wrong := range []error{web.Fits("issuer", c.Issuer), web.Fits("address", c.Address)} {
+		if wrong != nil {
+			return nil, wrong
+		}
+	}
+	if c.ClientID == "" {
+		return nil, errors.New("client id: missing")
+	}
+	if _, err := web.ReadKey(string(c.Key)); err != nil {
+		return nil, err
+	}
+	l := line{Issuer: host(c.Issuer), At: host(c.Address)}
+	for block, rest := pem.Decode([]byte(c.CA)); block != nil; block, rest = pem.Decode(rest) {
+		if block.Type == "CERTIFICATE" {
+			l.CA = append(l.CA, sha256.Sum256(block.Bytes))
+		}
+	}
+	// What cannot be a line is none.
+	if again, err := readLine(l.write(false)); err != nil || !again.sameWay(l) || again.At != l.At {
+		return nil, errors.New("connection: with https it needs idp's internal address and one or two certificates of its CA, with http neither")
+	}
+	return json.Marshal(stored{Format: format, Now: &connected{
+		Line: l.write(false), Key: string(c.Key), ClientID: c.ClientID, CA: c.CA, Redirect: redirect,
+	}})
+}
+
+// inMemory is the store of a program that keeps its connection itself.
+type inMemory struct {
+	mu   sync.Mutex
+	text []byte
+}
+
+func (m *inMemory) Load(context.Context) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.text, nil
+}
+
+func (m *inMemory) Swap(_ context.Context, before, after []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !bytes.Equal(m.text, before) {
+		return false, nil
+	}
+	m.text = after
+	return true, nil
 }
 
 // Usable says whether idp can send people back to this address: with https, or
@@ -270,7 +359,7 @@ func (i *Idp) Ways() *web.Ways { return i.ways }
 func (i *Idp) set(state State, provider *Provider) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.state, i.provider = state, provider
+	i.state, i.provider, i.connection = state, provider, nil
 }
 
 // stored is what stands in the store.
@@ -315,7 +404,7 @@ func (c *connected) bringsNewKey(l line) bool { return l.Key != "" && l.mark() !
 
 // moved: the same idp at another internal address or with another CA.
 func (c *connected) moved(l line) error {
-	known, err := readLine(c.Line)
+	known, err := keptLine(c.Line)
 	if err == nil && !known.sameWay(l) {
 		c.Line, c.CA = l.write(false), ""
 	}
@@ -323,7 +412,7 @@ func (c *connected) moved(l line) error {
 }
 
 func (c *connected) caIsMissing() (bool, error) {
-	l, err := readLine(c.Line)
+	l, err := keptLine(c.Line)
 	return c.CA == "" && len(l.CA) > 0, err
 }
 
@@ -443,7 +532,7 @@ func (w *worker) begin(ctx context.Context, l *line) (*State, error) {
 		return nil, err
 	}
 	if now := w.kept.Now; now != nil && !now.bringsNewKey(*l) {
-		known, err := readLine(now.Line)
+		known, err := keptLine(now.Line)
 		if err != nil {
 			return nil, err
 		}
@@ -501,7 +590,7 @@ func (w *worker) show(trouble *State) error {
 // things.
 func (w *worker) goBy(now *connected) error {
 	before := w.ways.Now()
-	l, err := readLine(now.Line)
+	l, err := keptLine(now.Line)
 	if err != nil {
 		return err
 	}
@@ -518,6 +607,9 @@ func (w *worker) goBy(now *connected) error {
 	}
 	way := &web.Way{HTTP: client, At: l.At, ID: now.ClientID, Key: key, Issuer: l.Issuer, Lost: w.lost}
 	w.set(State{Status: Connected, ClientID: now.ClientID}, over(way, l.Issuer, w.about.Redirect))
+	w.mu.Lock()
+	w.connection = &Connection{Issuer: l.Issuer, Address: l.At, ClientID: now.ClientID, Key: Secret(now.Key), CA: now.CA}
+	w.mu.Unlock()
 	w.ways.Set(way)
 	return nil
 }
@@ -602,7 +694,7 @@ func (w *worker) paste(ctx context.Context, l line) (State, error) {
 		return State{}, err
 	}
 	if now := w.kept.Now; now != nil && !now.bringsNewKey(l) {
-		known, err := readLine(now.Line)
+		known, err := keptLine(now.Line)
 		if err != nil {
 			return State{}, err
 		}
@@ -642,7 +734,7 @@ func (w *worker) paste(ctx context.Context, l line) (State, error) {
 
 // pair tries a line.
 func (w *worker) pair(ctx context.Context, next begun) (State, error) {
-	l, err := readLine(next.Line)
+	l, err := keptLine(next.Line)
 	if err != nil {
 		return State{}, err
 	}
@@ -720,7 +812,7 @@ func (w *worker) ask(ctx context.Context) (State, error) {
 		return w.State(), err
 	}
 	now := *w.kept.Now
-	l, err := readLine(now.Line)
+	l, err := keptLine(now.Line)
 	if err != nil {
 		return State{}, err
 	}
@@ -910,9 +1002,7 @@ func recognised(ctx context.Context, l line) (string, *said) {
 	if err != nil {
 		return hindered(err)
 	}
-	blind := web.Client(nil)
-	blind.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableKeepAlives: true}
-	answer, err := web.Call(blind, r, maxSaid)
+	answer, err := web.Call(web.Blind(), r, maxSaid)
 	if err != nil {
 		return hindered(err)
 	}

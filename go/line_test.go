@@ -2,6 +2,7 @@ package idpkit
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -26,7 +27,7 @@ func TestLines(t *testing.T) {
 	for _, c := range all {
 		l, err := readLine(c.Line)
 		if err != nil || c.Wrong != "" {
-			if err == nil || err.Error() != c.Wrong {
+			if _, wrong := errors.AsType[*WrongLine](err); !wrong || err.Error() != c.Wrong {
 				t.Errorf("%s: %v, want %s", c.Name, err, c.Wrong)
 			}
 			continue
