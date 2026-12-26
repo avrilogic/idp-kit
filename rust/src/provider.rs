@@ -7,7 +7,6 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::jwk::Jwk;
-use rand::RngExt;
 use reqwest::{RequestBuilder, StatusCode};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -17,7 +16,8 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 use url::{Url, form_urlencoded};
 
-use crate::web::{self, clean, safe};
+use crate::key::random;
+use crate::web::{self, Login, Way, clean, safe};
 use crate::{Kind, Person, Refusal, Settings, Trip, Wish, Wrong, token};
 
 /// Bytes of one answer.
@@ -42,6 +42,7 @@ struct About {
     authorization_endpoint: String,
     token_endpoint: String,
     jwks_uri: String,
+    pushed_authorization_request_endpoint: Option<String>,
     token_endpoint_auth_methods_supported: Option<Vec<String>>,
     prompt_values_supported: Option<Vec<String>>,
     #[serde(default)]
@@ -88,37 +89,51 @@ struct Keys {
 /// One provider, for as long as the service runs. It remembers where things are
 /// there, and no person.
 pub struct Provider {
-    settings: Settings,
-    http: reqwest::Client,
+    issuer: String,
+    redirect: String,
+    way: Arc<Way>,
     known: Mutex<Known>,
     keys: Mutex<Keys>,
 }
 
 impl fmt::Debug for Provider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Provider({})", self.settings.issuer)
+        write!(f, "Provider({})", self.issuer)
     }
 }
 
 impl Provider {
     /// Checks the settings. Opens no connection.
-    pub fn new(mut settings: Settings) -> Result<Provider, Wrong> {
+    pub fn new(settings: Settings) -> Result<Provider, Wrong> {
         web::fits("issuer", &settings.issuer)?;
         web::fits("redirect", &settings.redirect)?;
         web::named(&settings.client_id, &settings.client_secret)?;
-        settings.issuer = settings.issuer.trim_end_matches('/').to_owned();
-        Ok(Provider {
-            settings,
+        let issuer = settings.issuer.trim_end_matches('/').to_owned();
+        let way = Way {
             http: web::client(|c| c)?,
+            at: issuer.clone(),
+            id: settings.client_id,
+            login: Login::Secret(settings.client_secret),
+            lost: None,
+        };
+        Ok(Provider::over(Arc::new(way), issuer, settings.redirect))
+    }
+
+    /// The provider at the end of a way. Only the browser goes to its public
+    /// address, if the way leads elsewhere.
+    pub(crate) fn over(way: Arc<Way>, issuer: String, redirect: String) -> Provider {
+        Provider {
+            issuer,
+            redirect,
+            way,
             known: Mutex::default(),
             keys: Mutex::default(),
-        })
+        }
     }
 
     /// Where to send the browser, and what to keep until it is back.
     pub async fn begin(&self, wish: Wish) -> Result<(String, Trip), Refusal> {
         let about = self.about().await?;
-        let random = || URL_SAFE_NO_PAD.encode(rand::rng().random::<[u8; 32]>());
         let trip = Trip {
             state: random(),
             nonce: random(),
@@ -131,19 +146,48 @@ impl Provider {
             )
         })?;
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(&trip.verifier));
-        page.query_pairs_mut()
-            .append_pair("response_type", "code")
-            .append_pair("client_id", &self.settings.client_id)
-            .append_pair("redirect_uri", &self.settings.redirect)
-            .append_pair("scope", "openid email profile")
-            .append_pair("state", &trip.state)
-            .append_pair("nonce", &trip.nonce)
-            .append_pair("code_challenge", &challenge)
-            .append_pair("code_challenge_method", "S256");
-        if let Some(prompt) = about.prompt(wish) {
-            page.query_pairs_mut().append_pair("prompt", prompt);
-        }
+        let mut asked = vec![
+            ("response_type", "code"),
+            ("redirect_uri", &self.redirect),
+            ("scope", "openid email profile"),
+            ("state", &trip.state),
+            ("nonce", &trip.nonce),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+        ];
+        asked.extend(about.prompt(wish).map(|prompt| ("prompt", prompt)));
+        let pushed = match &about.pushed_authorization_request_endpoint {
+            Some(address) if self.way.signs() => Some(self.push(address, &asked).await?),
+            _ => None,
+        };
+        let id = ("client_id", self.way.id.as_str());
+        match &pushed {
+            // The browser carries the reference and nothing else.
+            Some(reference) => page
+                .query_pairs_mut()
+                .extend_pairs([id, ("request_uri", reference.as_str())]),
+            None => page
+                .query_pairs_mut()
+                .extend_pairs(&asked)
+                .extend_pairs([id]),
+        };
         Ok((page.into(), trip))
+    }
+
+    /// Puts the request down at the provider (RFC 9126).
+    async fn push(&self, address: &str, asked: &[(&str, &str)]) -> Result<String, Refusal> {
+        let (status, body) = self.post(address, asked, true).await?;
+        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+        match body["request_uri"].as_str() {
+            Some(reference) if status.is_success() => Ok(reference.to_owned()),
+            _ => {
+                let error = clean(body["error"].as_str().unwrap_or_default());
+                refuse(
+                    Kind::Unavailable,
+                    format!("the provider does not take the request: {status} {error:?}"),
+                )
+            }
+        }
     }
 
     /// Who came back. `query` is the callback's, as it arrived. A trip is good
@@ -190,35 +234,22 @@ impl Provider {
             &header,
             &keys,
             &about.issuer,
-            &self.settings.client_id,
+            &self.way.id,
             &trip.nonce,
         )
     }
 
-    /// The request that turns the code into an ID token. Not async: the
-    /// serializer is not Send, and across an await it would keep every server on
-    /// several threads from using this.
-    fn redemption(&self, about: &About, code: &str, trip: &Trip) -> RequestBuilder {
-        let (id, secret) = (&self.settings.client_id, &self.settings.client_secret);
-        let mut form = form_urlencoded::Serializer::new(String::new());
-        form.append_pair("grant_type", "authorization_code")
-            .append_pair("code", code)
-            .append_pair("redirect_uri", &self.settings.redirect)
-            .append_pair("code_verifier", &trip.verifier);
-        let mut request = self.http.post(&about.token_endpoint);
-        if about.basic() {
-            request = web::prove(request, id, secret);
-        } else {
-            form.append_pair("client_id", id)
-                .append_pair("client_secret", &secret.0);
-        }
-        web::form(request, form.finish())
-    }
-
     /// The code for an ID token.
     async fn redeem(&self, about: &About, code: &str, trip: &Trip) -> Result<String, Refusal> {
-        let request = self.redemption(about, code, trip);
-        let (status, body) = self.call(request).await?;
+        let form = [
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", &self.redirect),
+            ("code_verifier", &trip.verifier),
+        ];
+        let (status, body) = self
+            .post(&about.token_endpoint, &form, about.basic())
+            .await?;
         let body: Value = serde_json::from_slice(&body).unwrap_or_default();
         if !status.is_success() {
             let kind = if status.is_client_error() {
@@ -266,8 +297,8 @@ impl Provider {
     }
 
     async fn discover(&self) -> Result<About, Refusal> {
-        let issuer = &self.settings.issuer;
-        let at = format!("{issuer}/.well-known/openid-configuration");
+        let issuer = &self.issuer;
+        let at = format!("{}/.well-known/openid-configuration", self.way.at);
         let about: About = self.get(&at).await?;
         if about.issuer.trim_end_matches('/') != issuer {
             let other = clean(&about.issuer);
@@ -288,6 +319,19 @@ impl Provider {
                     format!("{at} names {address:?}, which is not https"),
                 );
             }
+        }
+        // What this program asks for itself stays on the way that it trusts.
+        let pushed = about.pushed_authorization_request_endpoint.as_ref();
+        let own = [Some(&about.token_endpoint), Some(&about.jwks_uri), pushed];
+        let here = |a: &String| {
+            a.strip_prefix(&self.way.at)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        if self.way.signs() && !own.iter().all(|a| a.is_some_and(here)) {
+            return refuse(
+                Kind::Unavailable,
+                format!("{at} does not name its own addresses for programs"),
+            );
         }
         Ok(about)
     }
@@ -320,7 +364,7 @@ impl Provider {
     }
 
     async fn get<T: DeserializeOwned>(&self, address: &str) -> Result<T, Refusal> {
-        let (status, body) = self.call(self.http.get(address)).await?;
+        let (status, body) = self.call(self.way.http.get(address)).await?;
         if status != StatusCode::OK {
             return refuse(Kind::Unavailable, format!("{address} says {status}"));
         }
@@ -329,8 +373,20 @@ impl Provider {
     }
 
     async fn call(&self, request: RequestBuilder) -> Result<(StatusCode, Vec<u8>), Refusal> {
-        match web::call(request, MAX_ANSWER).await {
+        match self.way.call(request, MAX_ANSWER).await {
             Ok(answer) => Ok((answer.status, answer.body)),
+            Err(e) => refuse(Kind::Unavailable, e),
+        }
+    }
+
+    async fn post(
+        &self,
+        address: &str,
+        form: &[(&str, &str)],
+        basic: bool,
+    ) -> Result<(StatusCode, Vec<u8>), Refusal> {
+        match self.way.post(address, form, basic) {
+            Ok(request) => self.call(request).await,
             Err(e) => refuse(Kind::Unavailable, e),
         }
     }

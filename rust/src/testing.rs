@@ -14,8 +14,10 @@
 //! # }
 //! ```
 //!
-//! It gives rights as well: [`TestProvider::guard`], [`TestProvider::give`].
+//! It gives rights as well: [`TestProvider::guard`], [`TestProvider::give`]. And
+//! a program can connect itself with it: [`TestProvider::line`].
 
+mod connect;
 mod rights;
 
 use std::collections::HashMap;
@@ -78,6 +80,10 @@ pub struct Switches {
     pub slow: u64,
     /// Never says anything about them.
     pub silent: bool,
+    /// What is said to a program that registers itself, instead of doing it.
+    pub register_says: Option<Says>,
+    /// Registers it, and the answer gets lost.
+    pub answer_lost: bool,
 }
 
 /// Who signs the ID token.
@@ -129,10 +135,14 @@ impl Key {
 
 struct Shared {
     issuer: String,
+    /// Where programs ask.
+    at: String,
     switches: Switches,
     key: Key,
     stranger: Key,
     codes: HashMap<String, HashMap<String, String>>,
+    pushed: HashMap<String, HashMap<String, String>>,
+    connected: connect::Connected,
     asked: HashMap<&'static str, usize>,
     counter: usize,
     given: rights::Given,
@@ -144,6 +154,8 @@ type Common = Arc<Mutex<Shared>>;
 
 /// The provider; it stops when this is dropped.
 pub struct TestProvider {
+    /// Its real address.
+    base: String,
     shared: Common,
     server: tokio::task::JoinHandle<()>,
 }
@@ -160,13 +172,17 @@ impl TestProvider {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
         let listener = listener.expect("a free port");
         let port = listener.local_addr().expect("an address").port();
+        let base = format!("http://127.0.0.1:{port}");
         let key = Key::new("k1".into());
         let shared = Arc::new(Mutex::new(Shared {
-            issuer: format!("http://127.0.0.1:{port}"),
+            issuer: base.clone(),
+            at: base.clone(),
             switches: Switches::default(),
             stranger: Key::new(key.name.clone()),
             key,
             codes: HashMap::new(),
+            pushed: HashMap::new(),
+            connected: connect::Connected::default(),
             asked: HashMap::new(),
             counter: 1,
             given: rights::Given::default(),
@@ -177,13 +193,32 @@ impl TestProvider {
             .route("/keys", get(keys))
             .route("/authorize", get(authorize))
             .route("/token", post(token))
+            .route(connect::CA, get(connect::ca))
+            .route(connect::PUSH, post(connect::push))
+            .route(connect::REGISTER, post(connect::register))
             .route(rights::MANIFEST, post(rights::manifest))
             .route(rights::BUNDLE, post(rights::bundle))
             .with_state(shared.clone());
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.expect("a server");
         });
-        TestProvider { shared, server }
+        TestProvider {
+            base,
+            shared,
+            server,
+        }
+    }
+
+    /// Its real address, for something that stands in front of it.
+    pub fn address(&self) -> &str {
+        &self.base
+    }
+
+    /// Something stands in front of it: from now on it calls itself by these
+    /// names, one for people, one for programs.
+    pub fn behind(&self, issuer: &str, at: &str) {
+        let mut shared = self.shared();
+        (shared.issuer, shared.at) = (issuer.to_owned(), at.to_owned());
     }
 
     fn shared(&self) -> MutexGuard<'_, Shared> {
@@ -214,8 +249,9 @@ impl TestProvider {
         shared.key = Key::new(format!("k{}", shared.counter));
     }
 
-    /// How often `/token`, `/keys`, the description, `/permissions/manifest` or
-    /// `/permissions/bundle` was asked for.
+    /// How often `/token`, `/keys`, `/par`, the description,
+    /// `/permissions/manifest`, `/permissions/bundle` or `/oauth/register` was
+    /// asked for.
     pub fn asked(&self, path: &str) -> usize {
         self.shared().asked.get(path).copied().unwrap_or_default()
     }
@@ -226,6 +262,7 @@ impl TestProvider {
         let browser = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build();
+        let address = address.replacen(&self.shared().issuer, &self.base, 1);
         let answer = browser.expect("a browser").get(address).send().await;
         let answer = answer.expect("the provider's page");
         let back = answer.headers()[header::LOCATION].to_str().expect("a text");
@@ -285,12 +322,13 @@ async fn describe(State(shared): State<Common>) -> Response {
     if shared.switches.down {
         return StatusCode::BAD_GATEWAY.into_response();
     }
-    let i = &shared.issuer;
+    let (i, at) = (&shared.issuer, &shared.at);
     let mut about = json!({
         "issuer": i,
         "authorization_endpoint": format!("{i}/authorize"),
-        "token_endpoint": format!("{i}/token"),
-        "jwks_uri": format!("{i}/keys"),
+        "pushed_authorization_request_endpoint": format!("{at}/par"),
+        "token_endpoint": format!("{at}/token"),
+        "jwks_uri": format!("{at}/keys"),
         "response_types_supported": ["code"],
         "id_token_signing_alg_values_supported": ["ES256"],
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
@@ -322,7 +360,12 @@ async fn keys(State(shared): State<Common>) -> Response {
 async fn authorize(State(shared): State<Common>, RawQuery(query): RawQuery) -> Response {
     let mut shared = shared.lock().expect("nobody panics here");
     shared.count("/authorize");
-    let asked = pairs(&query.unwrap_or_default());
+    let mut asked = pairs(&query.unwrap_or_default());
+    // A reference works once, and nothing beside it counts.
+    if let Some(reference) = asked.get("request_uri") {
+        let pushed = shared.pushed.remove(reference);
+        asked = pushed.unwrap_or_default();
+    }
     let text = |name: &str| asked.get(name).cloned().unwrap_or_default();
     let mut back = Map::new();
     back.insert("state".into(), json!(text("state")));
@@ -360,13 +403,12 @@ async fn token(State(shared): State<Common>, headers: HeaderMap, body: String) -
     }
     let form = pairs(&body);
     let text = |name: &str| form.get(name).cloned().unwrap_or_default();
-    let (id, secret) = basic(&headers).unwrap_or((text("client_id"), text("client_secret")));
     let methods = shared
         .switches
         .discovery
         .get("token_endpoint_auth_methods_supported");
     let post_only = methods == Some(&json!(["client_secret_post"]));
-    if id != CLIENT_ID || secret != CLIENT_SECRET || (post_only && basic(&headers).is_some()) {
+    if (post_only && basic(&headers).is_some()) || !shared.knows(&headers, &form) {
         return say(
             StatusCode::UNAUTHORIZED,
             &json!({ "error": "invalid_client" }),

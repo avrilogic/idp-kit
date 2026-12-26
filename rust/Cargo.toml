@@ -3,7 +3,7 @@ members = ["against-cedar", "rights"]
 
 [package]
 name = "idp-kit"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Signs people in, and up, with an OpenID Connect provider: the protocol, and nothing about accounts, pages or databases"
@@ -20,11 +20,13 @@ name = "idp_kit"
 
 [features]
 # A provider for tests: a real server on this machine that misbehaves on request.
-testing = ["dep:aws-lc-rs", "dep:axum", "tokio/net"]
+testing = ["dep:axum", "tokio/net"]
 
 [dependencies]
+# Makes the program's own key. It is there anyway: TLS and signatures use it.
+aws-lc-rs = "1.20"
 base64 = "0.23"
-idp-rights = { version = "0.2.0", path = "rights", registry = "gitea" }
+idp-rights = { version = "0.3.0", path = "rights", registry = "gitea" }
 # TLS and signatures on the same aws-lc-rs: no OpenSSL, one set of cryptography.
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 rand = "0.10"
@@ -32,18 +34,23 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-tokio = { version = "1", features = ["rt", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 url = "2"
 
-aws-lc-rs = { version = "1.20", optional = true }
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 serde_json = { version = "1", features = ["raw_value"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "test-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 
 [[test]]
 name = "cases"
+required-features = ["testing"]
+
+[[test]]
+name = "idp"
 required-features = ["testing"]
 
 [[test]]

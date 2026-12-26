@@ -50,12 +50,13 @@ use serde::Serialize;
 use tokio::sync::Notify;
 
 pub use crate::rights::{Answer, Key, Now, Thing};
+pub use crate::{Line, Log};
 pub use link::{Store, StoreError};
 pub use manifest::Manifest;
 
 use crate::rights::{At, Bundle, By, Grant, Needed, Reason, Rights, Who};
 use crate::web::clean;
-use crate::{Secret, Wrong};
+use crate::{Idp, Secret, Wrong};
 
 /// Who decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,18 +92,6 @@ impl fmt::Display for Mode {
         })
     }
 }
-
-/// One line for the program's log.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Line {
-    /// Somebody should look at it.
-    pub trouble: bool,
-    /// Without a line break. Parts of it may come from outside.
-    pub text: String,
-}
-
-/// Where the lines go.
-pub type Log = Arc<dyn Fn(Line) + Send + Sync>;
 
 /// How the program reaches idp, and who decides.
 #[derive(Clone)]
@@ -238,12 +227,31 @@ impl Guard {
         store: impl Store,
     ) -> Result<Guard, Wrong> {
         let inner = Inner::new(manifest, settings.mode, settings.log.clone())?;
+        Guard::by(inner, link::way(settings)?, store).await
+    }
+
+    /// The same for a program that is connected by [`Idp`], or will be: until
+    /// then everybody is an account of its own, and those of idp may nothing.
+    ///
+    /// # Errors
+    ///
+    /// As with [`Guard::start`].
+    pub async fn with(
+        idp: &Idp,
+        manifest: &str,
+        mode: Mode,
+        log: Log,
+        store: impl Store,
+    ) -> Result<Guard, Wrong> {
+        Guard::by(Inner::new(manifest, mode, log)?, idp.ways(), store).await
+    }
+
+    async fn by(inner: Inner, ways: link::Ways, store: impl Store) -> Result<Guard, Wrong> {
         let inner = Arc::new(inner);
-        let link = link::Link::new(inner.clone(), settings, store)?;
         let task = match inner.mode {
             Mode::Own => None,
             Mode::Compare | Mode::Idp => {
-                let link = link.with_what_was_kept().await?;
+                let link = link::Link::new(inner.clone(), ways, store).await?;
                 Some(tokio::spawn(link.run()))
             }
         };

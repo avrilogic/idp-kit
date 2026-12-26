@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
-use super::{CLIENT_ID, CLIENT_SECRET, Common, Shared, TestProvider, basic, pairs, say};
+use super::{CLIENT_ID, CLIENT_SECRET, Common, Shared, TestProvider, pairs, say};
 use crate::guard::{Log, Manifest, Mode, Settings};
 use crate::rights::{Level, Proof};
 
@@ -81,7 +81,12 @@ impl TestProvider {
 impl Shared {
     /// What goes wrong before anybody looks at the question. The outer none:
     /// nothing. The inner: there is no answer.
-    fn wrong(&self, headers: &HeaderMap, says: Option<&Says>) -> Option<Option<Response>> {
+    fn wrong(
+        &mut self,
+        headers: &HeaderMap,
+        form: &HashMap<String, String>,
+        says: Option<Says>,
+    ) -> Option<Option<Response>> {
         if self.switches.silent {
             return Some(None);
         }
@@ -92,8 +97,7 @@ impl Shared {
             let status = StatusCode::from_u16(says.status).expect("a status");
             return Some(Some(say(status, &says.body)));
         }
-        let (id, secret) = basic(headers).unwrap_or_default();
-        if id != CLIENT_ID || secret != CLIENT_SECRET {
+        if !self.knows(headers, form) {
             let body = json!({ "error": "invalid_client" });
             return Some(Some(say(StatusCode::UNAUTHORIZED, &body)));
         }
@@ -171,8 +175,9 @@ pub(super) async fn manifest(
         shared.count(MANIFEST);
         let form = pairs(&body);
         let text = form.get("manifest").cloned().unwrap_or_default();
-        shared.given.said.insert(MANIFEST, form);
-        match shared.wrong(&headers, shared.switches.manifest_says.as_ref()) {
+        shared.given.said.insert(MANIFEST, form.clone());
+        let says = shared.switches.manifest_says.clone();
+        match shared.wrong(&headers, &form, says) {
             Some(wrong) => wrong,
             None => Some(match Manifest::read(&text) {
                 Err(e) => {
@@ -206,15 +211,20 @@ pub(super) async fn bundle(
     let mut ear = {
         let mut shared = shared.lock().expect("nobody panics here");
         shared.count(BUNDLE);
-        shared.given.said.insert(BUNDLE, form);
+        shared.given.said.insert(BUNDLE, form.clone());
         shared.bell.subscribe()
     };
-    let mut over = false;
+    let (mut over, mut known) = (false, false);
     let answer = loop {
         {
-            let shared = shared.lock().expect("nobody panics here");
-            if let Some(wrong) = shared.wrong(&headers, shared.switches.rights_says.as_ref()) {
-                break wrong;
+            let mut shared = shared.lock().expect("nobody panics here");
+            let says = shared.switches.rights_says.clone();
+            // What a program signed is good for one look.
+            if !known || says.is_some() || shared.switches.down || shared.switches.silent {
+                if let Some(wrong) = shared.wrong(&headers, &form, says) {
+                    break wrong;
+                }
+                known = true;
             }
             let Some(bundle) = shared.bundle() else {
                 let body = json!({ "error": "no manifest is accepted yet" });

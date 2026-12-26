@@ -5,15 +5,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rand::RngExt;
-use reqwest::{Certificate, StatusCode};
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
-use url::form_urlencoded;
+use tokio::sync::watch;
 
 use super::{Inner, Settings, clock};
+use crate::Wrong;
 use crate::rights::Bundle;
-use crate::web::{self, Answer, PATIENCE, clean};
-use crate::{Secret, Wrong};
+use crate::web::{self, Answer, Login, PATIENCE, Way, clean, refused};
 
 /// So long idp may wait for something new, in seconds.
 const WAIT: u64 = 25;
@@ -47,12 +47,34 @@ struct Kept {
     bundle: Value,
 }
 
+/// The way to idp. None: the program is not connected with it, at least not
+/// now.
+pub(crate) type Ways = watch::Receiver<Option<Arc<Way>>>;
+
+/// The one way that settings describe.
+pub(super) fn way(settings: Settings) -> Result<Ways, Wrong> {
+    web::fits("address", &settings.address)?;
+    web::named(&settings.client_id, &settings.client_secret)?;
+    let ca = settings.ca.as_deref().map(web::authority).transpose()?;
+    let http = web::client(|client| match ca {
+        None => client,
+        Some(all) => client.tls_certs_only(all),
+    })?;
+    let way = Way {
+        http,
+        at: settings.address.trim_end_matches('/').to_owned(),
+        id: settings.client_id,
+        login: Login::Secret(settings.client_secret),
+        lost: None,
+    };
+    Ok(watch::channel(Some(Arc::new(way))).1)
+}
+
 pub(super) struct Link<S> {
     inner: Arc<Inner>,
-    http: reqwest::Client,
-    address: String,
-    id: String,
-    secret: Secret,
+    ways: Ways,
+    /// The one that is used.
+    way: Option<Arc<Way>>,
     store: S,
     /// The rights as they came, and when this was kept.
     text: String,
@@ -62,43 +84,51 @@ pub(super) struct Link<S> {
 }
 
 impl<S: Store> Link<S> {
-    pub fn new(inner: Arc<Inner>, settings: Settings, store: S) -> Result<Link<S>, Wrong> {
-        web::fits("address", &settings.address)?;
-        web::named(&settings.client_id, &settings.client_secret)?;
-        let ca = match &settings.ca {
-            None => None,
-            Some(pem) => match Certificate::from_pem_bundle(pem.as_bytes()) {
-                Ok(all) if !all.is_empty() => Some(all),
-                _ => return Err(Wrong("ca: no certificate in PEM".into())),
-            },
-        };
-        let http = web::client(|client| match ca {
-            None => client,
-            Some(all) => client.tls_certs_only(all),
-        })?;
-        Ok(Link {
+    /// With what was kept, if there is a way already.
+    pub async fn new(inner: Arc<Inner>, ways: Ways, store: S) -> Result<Link<S>, Wrong> {
+        let mut link = Link {
             inner,
-            http,
-            address: settings.address.trim_end_matches('/').to_owned(),
-            id: settings.client_id,
-            secret: settings.client_secret,
+            way: None,
             store,
             text: String::new(),
             kept: 0,
             said: String::new(),
-        })
+            ways,
+        };
+        let way = link.ways.borrow().clone();
+        if let Some(way) = way {
+            link.go_by(way).await?;
+        }
+        Ok(link)
     }
 
-    pub async fn with_what_was_kept(mut self) -> Result<Link<S>, Wrong> {
+    /// Goes by this way from now on. Rights that were given to the program
+    /// under another name count no more.
+    async fn go_by(&mut self, way: Arc<Way>) -> Result<(), Wrong> {
+        let before = self.way.replace(way);
+        if before.is_some_and(|before| before.id != self.id()) {
+            self.inner.set(|held| held.bundle = None);
+        }
+        if self.inner.held().bundle.is_none() {
+            self.take_what_was_kept().await?;
+        }
+        Ok(())
+    }
+
+    fn id(&self) -> &str {
+        self.way.as_ref().map_or("", |way| &way.id)
+    }
+
+    async fn take_what_was_kept(&mut self) -> Result<(), Wrong> {
         let kept = self.store.load().await;
         let Some(text) = kept.map_err(|e| Wrong(format!("the store: {e}")))? else {
-            return Ok(self);
+            return Ok(());
         };
         let read = || {
             let kept: Kept = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let text = kept.bundle.to_string();
             let bundle = Bundle::read(text.as_bytes())?;
-            if bundle.program != self.id {
+            if bundle.program != self.id() {
                 return Err(format!("they are for {:?}", clean(&bundle.program)));
             }
             Ok((kept.heard, text, bundle))
@@ -115,12 +145,25 @@ impl<S: Store> Link<S> {
                 (self.text, self.kept) = (text, heard);
             }
         }
-        Ok(self)
+        Ok(())
     }
 
     pub async fn run(mut self) {
         let (mut sent, mut failed) = (false, 0);
         loop {
+            // Not connected: nobody is asked until that changes.
+            let way = match self.ways.wait_for(Option::is_some).await {
+                Ok(way) => way.clone(),
+                Err(_) => return,
+            };
+            if let Some(way) = way
+                && !(self.way.as_ref()).is_some_and(|own| Arc::ptr_eq(own, &way))
+            {
+                sent = false;
+                if let Err(e) = self.go_by(way).await {
+                    self.inner.say(true, e.to_string());
+                }
+            }
             sent = sent || self.introduce().await;
             // What could not be sent is sent again soon.
             let wait = if sent { WAIT } else { 1 };
@@ -166,24 +209,28 @@ impl<S: Store> Link<S> {
         let _ = tokio::time::timeout(pause - first, self.inner.look.notified()).await;
     }
 
-    async fn ask(&self, path: &str, form: String, time: Duration) -> Result<Answer, String> {
-        let request = self
-            .http
-            .post(format!("{}/permissions/{path}", self.address));
-        let request = web::prove(web::form(request, form), &self.id, &self.secret);
+    async fn ask(
+        &self,
+        path: &str,
+        form: &[(&str, &str)],
+        time: Duration,
+    ) -> Result<Answer, String> {
+        let way = self.way.as_ref().ok_or("not connected")?;
+        let address = format!("{}/permissions/{path}", way.at);
+        let request = way.post(&address, form, true)?;
         let most = if path == "bundle" {
             MAX_BUNDLE
         } else {
             MAX_ANSWER
         };
-        web::call(request.timeout(time), most).await
+        way.call(request.timeout(time), most).await
     }
 
     /// Sends the manifest. True: idp has said what it thinks of it. False: it
     /// has to be sent again.
     async fn introduce(&mut self) -> bool {
-        let form = encoded(&[("manifest", &self.inner.manifest.text)]);
-        let (done, trouble, text) = match self.ask("manifest", form, PATIENCE).await {
+        let form = [("manifest", self.inner.manifest.text.as_str())];
+        let (done, trouble, text) = match self.ask("manifest", &form, PATIENCE).await {
             Err(e) => (false, true, e),
             Ok(answer) => manifest_answer(&answer),
         };
@@ -207,13 +254,13 @@ impl<S: Store> Link<S> {
         ];
         form.extend(have.as_deref().map(|at| ("have", at)));
         let time = Duration::from_secs(wait) + PATIENCE;
-        let answer = self.ask("bundle", encoded(&form), time).await?;
+        let answer = self.ask("bundle", &form, time).await?;
         let heard = clock();
         match answer.status {
             StatusCode::OK => {
                 let bundle = Bundle::read(&answer.body)
                     .map_err(|e| format!("rights that this kit cannot read: {}", clean(&e)))?;
-                if bundle.program != self.id {
+                if bundle.program != self.id() {
                     let whose = clean(&bundle.program);
                     return Err(format!("rights for another program, {whose:?}"));
                 }
@@ -263,25 +310,6 @@ impl<S: Store> Link<S> {
         self.kept = heard;
         Ok(())
     }
-}
-
-/// Not in the async functions: the serializer is not Send.
-fn encoded(pairs: &[(&str, &str)]) -> String {
-    let mut form = form_urlencoded::Serializer::new(String::new());
-    form.extend_pairs(pairs).finish()
-}
-
-/// idp says no, and why.
-fn refused(answer: &Answer) -> String {
-    let body: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
-    let text = |name: &str| clean(body[name].as_str().unwrap_or_default());
-    let mut said = format!("idp says {}", answer.status.as_u16());
-    for part in ["error", "error_description"] {
-        if !text(part).is_empty() {
-            said += &format!(", {}", text(part));
-        }
-    }
-    said
 }
 
 /// Whether it was an answer to the manifest, whether it is trouble, and the text.

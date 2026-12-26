@@ -26,8 +26,14 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! With [idp](https://code.jeanavril.com/jean/idp) a program can connect itself,
+//! by one line instead of all these settings: [`Idp`].
 
 pub mod guard;
+mod idp;
+mod key;
+mod line;
 mod provider;
 pub mod rights;
 #[cfg(feature = "testing")]
@@ -36,9 +42,11 @@ mod token;
 mod web;
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+pub use idp::{About, Accounts, Idp, KeyStore, State, Trouble, Why};
 pub use provider::Provider;
 
 /// Where the provider is and who the service is there.
@@ -139,6 +147,18 @@ impl fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
+
+/// One line for the program's log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    /// Somebody should look at it.
+    pub trouble: bool,
+    /// Without a line break. Parts of it may come from outside.
+    pub text: String,
+}
+
+/// Where the lines go.
+pub type Log = Arc<dyn Fn(Line) + Send + Sync>;
 
 /// A setting that cannot work.
 #[derive(Debug, Clone, PartialEq, Eq)]

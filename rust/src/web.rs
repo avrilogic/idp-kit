@@ -1,12 +1,18 @@
 //! How the kit talks to the provider.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::header::{self, HeaderMap};
-use reqwest::{Client, ClientBuilder, RequestBuilder, StatusCode};
+use reqwest::{Certificate, Client, ClientBuilder, RequestBuilder, StatusCode};
+use serde_json::Value;
+use tokio::sync::Notify;
 use url::{Url, form_urlencoded};
 
+use crate::key::OwnKey;
 use crate::{Secret, Wrong};
+
+const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
 /// For one answer.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
@@ -62,17 +68,86 @@ pub(crate) fn client(more: impl FnOnce(ClientBuilder) -> ClientBuilder) -> Resul
     client.map_err(|e| Wrong(format!("no HTTP client: {}", chain(&e))))
 }
 
-/// Puts name and secret into the header. RFC 6749, 2.3.1: both parts are
-/// encoded like a form first.
-pub(crate) fn prove(request: RequestBuilder, id: &str, secret: &Secret) -> RequestBuilder {
-    let part = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-    request.basic_auth(part(id), Some(part(&secret.0)))
+/// The certificates of a CA. No others are believed then.
+pub(crate) fn authority(pem: &str) -> Result<Vec<Certificate>, Wrong> {
+    match Certificate::from_pem_bundle(pem.as_bytes()) {
+        Ok(all) if !all.is_empty() => Ok(all),
+        _ => Err(Wrong("ca: no certificate in PEM".into())),
+    }
 }
 
-pub(crate) fn form(request: RequestBuilder, form: String) -> RequestBuilder {
-    request
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(form)
+/// How a program proves that it is itself.
+pub(crate) enum Login {
+    /// A password that somebody carried there.
+    Secret(Secret),
+    /// A key of its own. What it signs counts for this issuer alone.
+    Key { issuer: String, key: Arc<OwnKey> },
+}
+
+/// The way of one program to its provider: a connection, an address, a name
+/// and a proof.
+pub(crate) struct Way {
+    pub http: Client,
+    /// Without a slash at its end.
+    pub at: String,
+    pub id: String,
+    pub login: Login,
+    /// Rings when the provider does not know the program.
+    pub lost: Option<Arc<Notify>>,
+}
+
+impl Way {
+    /// Whether it leads to idp's internal address, where a program that signs
+    /// asks for everything.
+    pub fn signs(&self) -> bool {
+        matches!(self.login, Login::Key { .. })
+    }
+
+    /// A form with the proof of who sends it. `basic`: a secret goes into the
+    /// header; RFC 6749, 2.3.1: both parts are encoded like a form first.
+    ///
+    /// Not async: the serializer is not Send, and across an await it would keep
+    /// every server on several threads from using this.
+    pub fn post(
+        &self,
+        address: &str,
+        pairs: &[(&str, &str)],
+        basic: bool,
+    ) -> Result<RequestBuilder, String> {
+        let part = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+        let mut form = form_urlencoded::Serializer::new(String::new());
+        form.extend_pairs(pairs);
+        let mut request = self.http.post(address);
+        match &self.login {
+            Login::Secret(secret) if basic => {
+                request = request.basic_auth(part(&self.id), Some(part(&secret.0)));
+            }
+            Login::Secret(secret) => {
+                form.append_pair("client_id", &self.id)
+                    .append_pair("client_secret", &secret.0);
+            }
+            Login::Key { issuer, key } => {
+                let signed = key.assertion(&self.id, issuer)?;
+                form.append_pair("client_id", &self.id)
+                    .append_pair("client_assertion_type", JWT_BEARER)
+                    .append_pair("client_assertion", &signed);
+            }
+        }
+        Ok(request
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(form.finish()))
+    }
+
+    /// Sends it and reads the answer, up to so many bytes.
+    pub async fn call(&self, request: RequestBuilder, most: usize) -> Result<Answer, String> {
+        let answer = call(request, most).await?;
+        if answer.status == StatusCode::UNAUTHORIZED
+            && let Some(lost) = &self.lost
+        {
+            lost.notify_one();
+        }
+        Ok(answer)
+    }
 }
 
 pub(crate) struct Answer {
@@ -97,6 +172,19 @@ pub(crate) async fn call(request: RequestBuilder, most: usize) -> Result<Answer,
         headers: std::mem::take(answer.headers_mut()),
         body,
     })
+}
+
+/// idp says no, and why.
+pub(crate) fn refused(answer: &Answer) -> String {
+    let body: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+    let text = |name: &str| clean(body[name].as_str().unwrap_or_default());
+    let mut said = format!("idp says {}", answer.status.as_u16());
+    for part in ["error", "error_description"] {
+        if !text(part).is_empty() {
+            said += &format!(", {}", text(part));
+        }
+    }
+    said
 }
 
 /// An error with what caused it: reqwest alone says "error sending request".

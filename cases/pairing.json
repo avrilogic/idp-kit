@@ -1,0 +1,12 @@
+[
+  { "name": "with a pairing key", "want": "connected", "reason": "service" },
+  { "name": "the pairing key was used before", "used": true, "want": "refused", "reason": "the pairing key was used before, is too old, or was withdrawn" },
+  { "name": "no pairing key", "bare": true, "want": "refused", "reason": "idp takes no program without a pairing key" },
+  { "name": "made for another host", "switches": { "register_says": { "status": 403, "body": { "error": "other_host" } } }, "want": "other_host", "reason": "the pairing key was made for another address than http://localhost" },
+  { "name": "idp does not like an address", "switches": { "register_says": { "status": 400, "body": { "error": "invalid_redirect_uri", "error_description": "all of one origin" } } }, "want": "settings", "reason": "what this program says about itself: idp says 400, invalid_redirect_uri, all of one origin" },
+  { "name": "clocks differ", "switches": { "register_says": { "status": 400, "body": { "error": "invalid_dpop_proof" } } }, "want": "connecting", "reason": "idp says 400, invalid_dpop_proof; is the clock of this machine right?" },
+  { "name": "too many at once", "switches": { "register_says": { "status": 429, "body": { "error": "too many wait" } } }, "want": "connecting", "reason": "idp says 429, too many wait" },
+  { "name": "an idp that does not know pairing yet", "switches": { "register_says": { "status": 404 } }, "want": "connecting", "reason": "idp says 404" },
+  { "name": "the answer gets lost", "switches": { "answer_lost": true }, "want": "connecting", "reason": "idp says 502" },
+  { "name": "an answer without a name", "switches": { "register_says": { "status": 201, "body": {} } }, "want": "connecting", "reason": "idp does not say what this program is called" }
+]
