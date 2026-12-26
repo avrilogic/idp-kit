@@ -37,8 +37,10 @@ To a provider that announces nothing, such as Google, all three send `prompt=sel
 | `Invalid` | that did not work; begin anew |
 | `SomebodyElse` | you signed in as somebody else there; nothing has changed here |
 | `NotEnough` | this needs a second factor, or a passkey: add one to your account there |
+| `Unconfirmed` | the identity service has not confirmed this sign-in; try again |
 
-The last two come only from [proving once more](#once-more-for-what-matters).
+`SomebodyElse` and `NotEnough` come only from [proving once more](#once-more-for-what-matters), `Unconfirmed` only from
+[the second leg](#confirmed-a-second-leg-and-out-means-out).
 
 ## What the kit takes care of
 
@@ -122,6 +124,83 @@ sequenceDiagram
 - The program asks every 5 s, and once a minute after ten minutes. Started again it goes on with the same key and the same code.
 - After a no it does not ask again by itself, not even after a restart; an administrator of the program pastes the line once more.
 - idp may be set so that programs cannot ask. Then the answer is `refused`, as without this.
+
+## Confirmed: a second leg, and out means out
+
+Needs idp (from the version that tells programs of sessions). With the watch (`watch` in both languages) a valid signature alone signs nobody in: idp also has to
+**announce** the sign-in to the program itself, over a connection that the program opened. And whoever is signed out at idp, or whose account is closed there,
+is out here within a second or two, instead of when the session of the program ends.
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant P as Program with the kit
+    participant I as idp, internal address
+    P->>I: what is new? (one question waits all the time)
+    B->>I: signs in
+    I-->>P: announced: this sign-in, this session, this person
+    I->>B: back, with a code
+    B->>P: callback
+    P->>I: finish: the code for an ID token
+    P->>P: confirm: is it what was announced?
+    P-->>B: signed in
+    Note over B,I: later, at idp: "end all sessions"
+    I-->>P: this session is over
+    P-->>B: signed out, streams closed
+```
+
+To connect a program that signs in with idp already:
+
+1. **The store** (`KeyStore`): *load* and *swap* of one text, as for the connection, but **a second row**. It holds names and addresses of people and no secret.
+   Several processes of a program share it, four at most; each looks into it once a second.
+2. `Watch::with` / `watch.With` at the start, beside the guard. It does not wait for idp. Without a connection by one line `start` takes idp's public and its internal
+   address, client id and secret, and the certificate of idp's own CA.
+3. **In the callback**, after `finish` and before anything else happens: `confirm(trip, person)`. It waits up to 5 s; mostly the announcement is there already. An
+   error is a `Refusal`: no session begins, whatever `finish` said. For a trip of [`prove`](#once-more-for-what-matters) the same.
+4. Keep `person.session` **with the session** of the program. After proving once more it is another one: write the new one into the session, and `forget` the old one.
+5. **At each request** of such a session: `session(sid)`, before anything is answered. It looks into the memory of the program and not at idp.
+6. **What stays open**, such as a WebSocket or a stream of events: wait for `session_ends` / `SessionEnds` beside it, and close it then.
+7. **API keys and agents** that belong to somebody with an account at idp: `account(sub)` at each request, `account_ends` / `AccountEnds` for what stays open.
+   The same for a session that began with the program's own password, if the account is connected with idp.
+8. **Signing out here:** `forget(sid)`, and delete the session. idp ends its own when they compare next, a day later at most. Whoever wants to sign out there at once still
+   sends the browser to idp.
+
+| `session`, `account` | What to do |
+|---|---|
+| `Goes` | go on. If it is not `sensitive`, idp was not heard for a quarter of an hour: refuse what administrators do, and say on the page that idp cannot be reached |
+| `Rests` | answer *503*, and **keep** the session and the key. idp was not heard for more than a day, or not yet for this account. It goes on by itself |
+| `Over` | delete the session. They sign in again |
+| `Closed` | the account is closed at idp, or may not use this program any more. Refuse, and keep what belongs to it: that can change |
+
+How much goes on without idp depends on when it was heard last:
+
+| Heard | New sign-ins | Sessions and keys | What is sensitive |
+|---|---|---|---|
+| up to 1 min ago | yes | yes | yes |
+| up to 15 min | no: `Unavailable` | yes | yes |
+| up to 24 h | no | yes | no |
+| longer ago | no | they rest | no |
+
+- **Sessions from before** the watch have no `sid`. Ask `account(sub)` for them until they end, or end them once.
+- **After a start** the program goes on with what was kept, and compares with idp at once. What ended in between is over a moment later; if the program was away
+  for more than a day, nothing goes on before that.
+- `account` rests at first for somebody whom the watch does not know yet. idp is asked at once.
+- `claims(sub)` is what idp said last: name, user name, address, and whether it is confirmed. The address is no way to find an account, here neither.
+- `state()` is for a page for administrators: connected or not, heard when, and what is wrong.
+- There is no switch that accepts a sign-in without its announcement. Keep the [local sign-in](#the-rules) for the day on which idp is down.
+
+| In the log | What to do |
+|---|---|
+| `sessions are compared with idp, as of …` | nothing: after a start, and once a day |
+| `comparing sessions with idp: …` | nothing, if it is rare. `the event after … is missing` again and again: somebody else reads the events of this program. Give it a new secret or connect it anew |
+| `comparing sessions with idp: event … cannot be read: …` | idp has it in its log, too. Somebody between the two, or a mistake |
+| `no news about sessions: …` | the program goes on by the table above. The kit asks again, after half a minute at most |
+| `no news about sessions: … says 404` | this idp does not tell of sessions yet |
+| `… it is an older copy` | idp was restored without its new epoch, or it is another idp |
+| `what was kept about sessions is no use: …` | nothing: everybody signs in again |
+
+What the page says when `confirm` refuses: *The identity service has not confirmed this sign-in. Try again.* The reason belongs into the log, as a warning: it is a broken
+connection or an attack.
 
 ## What somebody may do
 
@@ -212,7 +291,7 @@ sequenceDiagram
 1. `prove(needed, subject)` instead of `begin`; `subject` is what the account is connected with, never something out of the browser. `needed` may come from there: whoever
    asks for less gets the same no again. `next` goes through `own_path`.
 2. In the callback, if the trip `proves` something: is the browser still signed in, with the **same session**, as the same account? Only then write `signed_in` into it.
-   No new session, no other account.
+   No new session, no other account. With the watch: [`confirm`](#confirmed-a-second-leg-and-out-means-out) first, and the name of the session at idp is a new one.
 3. `finish` refuses whoever is not `subject`, and whoever did not sign in as asked, whatever idp says.
 4. What they had typed should still be there when they come back. Or do it in a second window.
 
@@ -232,3 +311,7 @@ Whoever comes is signed in at once, as `sub-1`, `ada@example.org`, as strongly a
 gives (`give("sub-1", ["editor"])`); on request it sends old rights, strange ones, another program's, or none. `line()` gives a line with a new pairing key;
 `forget`, `move_program` and the switches `register_says` and `answer_lost` are for what comes later. With the switch `may_ask` a program without a pairing key waits
 until `approve` or `decline`.
+
+It also announces who signs in, and tells of `end_session(person.session)`, `close_account("sub-1")`, `open_account`, `remove_account` and `rename`; `watch(log)` gives the
+settings. The switches under `events` announce late, never, or somebody else, revoke before the callback, and sign events wrongly; `set_epoch`, `close_stream` and
+`end_tokens` are for what idp does over time.

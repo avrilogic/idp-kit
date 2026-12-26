@@ -56,5 +56,7 @@ impl Store for Rights {
 }
 ```
 
+Signed in means signed in at idp ([how](../docu/use.md#confirmed-a-second-leg-and-out-means-out)): `Watch::with(&idp, store, log)`, then `watch.confirm(&trip, &person)` in the callback and `watch.session(&person.session)` at each request.
+
 `reqwest` and `jsonwebtoken` on `aws-lc-rs`, no OpenSSL. Feature `testing`: a provider for tests.
 What the service has to do itself: `docu/use.md` in the repository.

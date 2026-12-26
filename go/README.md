@@ -50,5 +50,7 @@ if refusal := answer.ForPerson(); refusal != nil {
 
 `guard.With(ctx, idp, manifest, mode, log, store)` follows a connection by one line; `guard.WithoutIdp(manifest, log)` is the same without idp.
 
+Signed in means signed in at idp ([how](../docu/use.md#confirmed-a-second-leg-and-out-means-out)): `watch.With(ctx, idp, store, log)`, then `w.Confirm(ctx, trip, person)` in the callback and `w.Session(ctx, person.Session)` at each request.
+
 Package `idpkit`; the only dependency is `go-jose`. Tests: `idpkit/oidctest`.
 What the service has to do itself: `docu/use.md` in the repository.
