@@ -1,0 +1,20 @@
+# Changelog
+
+What each version of idp-kit brings, for Go and Rust alike. What the numbers mean: [docu/publishing.md](docu/publishing.md#versions).
+
+## 1.0.0 — not released yet
+
+The first version whose public API is a promise. Nothing to do for whoever comes from 0.6.
+
+- **Signing in and up** with any OpenID Connect provider: PKCE, state, nonce, and an ID token that is checked in one place
+- **Connecting with idp by one line:** the program makes its own key; nobody carries a secret. Or it asks, shows a code, and somebody at idp says yes
+- **What somebody may do:** roles given at idp, asked in the program, with an answer to "why not?". It goes on answering while idp is away
+- **Out means out:** a sign-in counts once idp has announced it, and ends here when it ends there
+- **Accounts that idp keeps:** the password typed in the program as before, and moving an account to idp and back
+- **Keys of agents and scripts,** and programs with MCP
+
+Needs idp 1.0.0 for all but the first. Any other provider, such as Google, does for signing in.
+
+## 0.1.0 to 0.6.0 — 2026-12-25 and 2026-12-26
+
+Built step by step, in use in the author's own programs. There is no list for them.

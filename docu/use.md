@@ -1,7 +1,7 @@
 # Connecting a service
 
-The kit answers one question: who came back? What follows from it is up to the service. These rules come from six connections;
-the starter template follows them all, so a new project has nothing to do.
+The kit answers one question: who came back? What follows from it is up to the service. These rules come from connecting
+six services, each with accounts of its own.
 
 ## The rules
 

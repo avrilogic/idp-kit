@@ -1,7 +1,7 @@
 # idp-kit — notes for agents
 
 What it is: [README.md](README.md). What a service has to do itself: [docu/use.md](docu/use.md). Plan and contract: `specs/009-sign-up-and-kit`
-in `jean/idp`.
+in [`jean/idp`](https://code.jeanavril.com/jean/idp).
 
 ## Rules
 

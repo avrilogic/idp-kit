@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "idp-kit"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "idp-rights"
-version = "0.6.0"
+version = "1.0.0"
 
 [[package]]
 name = "indexmap"
