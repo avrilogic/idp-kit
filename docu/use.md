@@ -77,6 +77,9 @@ What stays with the program:
 - **A public address of your own is public, too.** Something that opens because a request comes from your own network should ask for more than that
 - **People belong to the customer who entered the provider.** Whoever runs it can say anything about anybody, any subject and any address: never look for an account
   of another customer by what comes back, and never trust its `email` outside
+- **Each provider gets a way back of its own,** such as `/auth/callback/<customer>`, and only a trip that began with this provider counts there. With one address for all, a
+  provider can send people on to another one; the code of that one comes back, and the program would carry it to the first. The kit notices only if the other one says whose
+  answer it is, and not every provider does ([RFC 9700, 4.4](https://www.rfc-editor.org/rfc/rfc9700#section-4.4))
 - Keep the secret sealed, never show it again, and ask for it anew when the issuer changes: else it goes to whoever is named next
 
 In tests, a provider of `testing` / `oidctest` that runs in the same program is let through, and nothing else on the machine.
