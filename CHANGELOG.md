@@ -2,7 +2,9 @@
 
 What each version of idp-kit brings, for Go and Rust alike. What the numbers mean: [docu/publishing.md](docu/publishing.md#versions).
 
-## Not out yet
+## 1.1.0 — 2026-12-27
+
+Nothing to do for whoever comes from 1.0.
 
 - **Providers that strangers name:** `Provider::public` / `idpkit.NewPublic`, for a program in which each customer enters a provider of their own. Whatever
   they enter, the program goes to public addresses only ([how](docu/use.md#a-provider-that-a-stranger-names))
