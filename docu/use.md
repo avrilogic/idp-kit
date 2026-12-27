@@ -61,6 +61,26 @@ that is signed in here.
 - `https` only, `http` for this machine; no redirects; 10 s and 1 MB per answer
 - the provider's description and keys are kept for an hour; a provider that is down is asked every 10 s and not by everybody
 
+## A provider that a stranger names
+
+In a program with many customers the administrator of each may enter a provider of their own: issuer, client id, secret. The program then sends requests to where
+a stranger wants. `Provider::public(settings)` in Rust and `idpkit.NewPublic(settings)` in Go are `new` for that case; everything after it is the same.
+
+- **Only public addresses are asked,** for the description and for everything that it names: token endpoint, keys, pushed requests. Out are private networks, this
+  machine, link-local (there the clouds keep their data service), CGNAT, and IPv4 dressed as IPv6
+- **Looked at is the address of the connection itself,** not one from before. A name that says something else a moment later gains nothing
+- The issuer needs `https` and a name; an address in its place is `Wrong` at once. A proxy from the environment is not used
+- What is refused later is `Unavailable`, and `Refusal.reason` says *no public address*. The reason is for the log: on the page it would tell a stranger which names lead inside
+
+What stays with the program:
+
+- **A public address of your own is public, too.** Something that opens because a request comes from your own network should ask for more than that
+- **People belong to the customer who entered the provider.** Whoever runs it can say anything about anybody, any subject and any address: never look for an account
+  of another customer by what comes back, and never trust its `email` outside
+- Keep the secret sealed, never show it again, and ask for it anew when the issuer changes: else it goes to whoever is named next
+
+In tests, a provider of `testing` / `oidctest` that runs in the same program is let through, and nothing else on the machine.
+
 ## Connecting with idp by one line
 
 Needs idp (from the version that knows pairing); any other provider takes the four settings. An administrator of idp makes a **line**, the program gets it,

@@ -198,7 +198,7 @@ func (p *Provider) offers(address, not string) error {
 	case address == "":
 		return refuse(NotAllowed, "the provider %s", not)
 	case !p.way.Own(address):
-		return refuse(Unavailable, "the provider names %q, which is not for programs", web.Clean(address))
+		return refuse(Unavailable, "the provider names %q, which is %s", web.Clean(address), p.not("not for programs"))
 	}
 	return nil
 }

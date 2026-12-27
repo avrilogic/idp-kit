@@ -14,6 +14,7 @@ use tokio::sync::{Notify, watch};
 use url::{Url, form_urlencoded};
 
 use crate::key::OwnKey;
+use crate::public::{INSIDE, open};
 use crate::{Secret, Wrong};
 
 const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
@@ -127,6 +128,8 @@ pub(crate) enum Login {
 /// and a proof.
 pub(crate) struct Way {
     pub http: Client,
+    /// A stranger has named the provider: only what is public is asked.
+    pub public: bool,
     /// Without a slash at its end.
     pub at: String,
     pub id: String,
@@ -144,12 +147,17 @@ impl Way {
         matches!(self.login, Login::Key(_))
     }
 
+    /// Whether an address that the provider names can be used on this way.
+    pub fn fits(&self, address: &str) -> bool {
+        let fits = |url: &Url| if self.public { open(url) } else { safe(url) };
+        Url::parse(address).is_ok_and(|url| fits(&url))
+    }
+
     /// Whether a program may ask for itself at this address, which the provider
     /// named: with a key only on the way that it trusts.
     pub fn own(&self, address: &str) -> bool {
         let rest = address.strip_prefix(&self.at);
-        Url::parse(address).is_ok_and(|u| safe(&u))
-            && (!self.signs() || rest.is_some_and(|rest| rest.starts_with('/')))
+        self.fits(address) && (!self.signs() || rest.is_some_and(|rest| rest.starts_with('/')))
     }
 
     /// A form with the proof of who sends it. `basic`: a secret goes into the
@@ -189,7 +197,13 @@ impl Way {
 
     /// Sends it and reads the answer, up to so many bytes.
     pub async fn call(&self, request: RequestBuilder, most: usize) -> Result<Answer, String> {
-        let answer = call(request, most).await?;
+        let (client, request) = request.build_split();
+        let request = request.map_err(|e| chain(&e))?;
+        // Whoever forgets to look at an address before is stopped here.
+        if self.public && !open(request.url()) {
+            return Err(format!("{} is {INSIDE}", clean(request.url().as_str())));
+        }
+        let answer = call(RequestBuilder::from_parts(client, request), most).await?;
         if answer.status == StatusCode::UNAUTHORIZED
             && let Some(lost) = &self.lost
         {
@@ -220,6 +234,7 @@ pub(crate) fn fixed(
     })?;
     let way = Way {
         http,
+        public: false,
         at: address.trim_end_matches('/').to_owned(),
         id,
         login: Login::Secret(secret),

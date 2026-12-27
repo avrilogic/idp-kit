@@ -20,6 +20,8 @@ const jwtBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 // and a proof.
 type Way struct {
 	HTTP *http.Client
+	// Public: a stranger has named the provider, and only what is public is asked.
+	Public bool
 	// At has no slash at its end.
 	At string
 	ID string
@@ -41,11 +43,19 @@ func (w *Way) Format(f fmt.State, _ rune) { _, _ = fmt.Fprintf(f, "Way(%s)", w.A
 // signs asks for everything.
 func (w *Way) Signs() bool { return w.Key != nil }
 
+// Fits says whether an address that the provider names can be used on this way.
+func (w *Way) Fits(address string) bool {
+	u, err := url.Parse(address)
+	if err == nil && w.Public {
+		return Open(u)
+	}
+	return err == nil && Safe(u)
+}
+
 // Own says whether a program may ask for itself at this address, which the
 // provider named: with a key only on the way that it trusts.
 func (w *Way) Own(address string) bool {
-	u, err := url.Parse(address)
-	return err == nil && Safe(u) && (!w.Signs() || strings.HasPrefix(address, w.At+"/"))
+	return w.Fits(address) && (!w.Signs() || strings.HasPrefix(address, w.At+"/"))
 }
 
 // Typed is a field of a form with what a person has typed.
@@ -134,6 +144,10 @@ func (o *once) Close() error {
 
 // Call sends it and reads the answer, up to so many bytes.
 func (w *Way) Call(r *http.Request, most int64) (Answer, error) {
+	// Whoever forgets to look at an address before is stopped here.
+	if w.Public && !Open(r.URL) {
+		return Answer{}, fmt.Errorf("%s is %s", Clean(r.URL.String()), Inside)
+	}
 	answer, err := Call(w.HTTP, r, most)
 	if err == nil && answer.Status == http.StatusUnauthorized && w.Lost != nil {
 		select {

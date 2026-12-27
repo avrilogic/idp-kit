@@ -17,10 +17,11 @@ use tokio::time::Instant;
 use url::{Url, form_urlencoded};
 
 use crate::key::random;
+use crate::public::{INSIDE, Names, open};
 use crate::rights::Needed;
 use crate::token::{KEPT, KeySet, Keys};
 use crate::typed::Words;
-use crate::web::{self, Login, Way, clean, safe};
+use crate::web::{self, Login, Way, clean};
 use crate::{Hinted, Kind, Person, Proves, Purpose, Refusal, Settings, Trip, Wish, Wrong, token};
 
 /// Bytes of one answer.
@@ -124,12 +125,42 @@ impl Provider {
 impl Provider {
     /// Checks the settings. Opens no connection.
     pub fn new(settings: Settings) -> Result<Provider, Wrong> {
+        Provider::made(settings, false)
+    }
+
+    /// The same for a provider that somebody has named whom the service does not
+    /// trust with its own network: the administrator of one of many customers.
+    ///
+    /// The service goes to public addresses only, for the description and for
+    /// everything that it names, and looks at the address that it connects to,
+    /// not at one from before. So no name can lead it to a private network, to
+    /// this machine or to the data service of a cloud. The issuer needs `https`
+    /// and a name; a proxy from the environment is not used. What is refused is
+    /// [`Kind::Unavailable`], with the reason for the log.
+    ///
+    /// The feature `testing` lets through every
+    /// [`TestProvider`](crate::testing::TestProvider) that runs in this program,
+    /// and nothing else.
+    pub fn public(settings: Settings) -> Result<Provider, Wrong> {
+        Provider::made(settings, true)
+    }
+
+    fn made(settings: Settings, public: bool) -> Result<Provider, Wrong> {
         web::fits("issuer", &settings.issuer)?;
+        if public && !Url::parse(&settings.issuer).is_ok_and(|u| open(&u)) {
+            let issuer = &settings.issuer;
+            let why = "needs https and a name, as strangers can reach it";
+            return Err(Wrong(format!("issuer {issuer:?}: {why}")));
+        }
         web::fits("redirect", &settings.redirect)?;
         web::named(&settings.client_id, &settings.client_secret)?;
         let issuer = settings.issuer.trim_end_matches('/').to_owned();
         let way = Way {
-            http: web::client(|c| c)?,
+            http: web::client(|c| match public {
+                true => c.no_proxy().dns_resolver(Names),
+                false => c,
+            })?,
+            public,
             at: issuer.clone(),
             id: settings.client_id,
             login: Login::Secret(settings.client_secret),
@@ -405,11 +436,12 @@ impl Provider {
             &about.token_endpoint,
             &about.jwks_uri,
         ] {
-            if !Url::parse(address).is_ok_and(|u| safe(&u)) {
+            if !self.way.fits(address) {
                 let address = clean(address);
+                let not = if self.way.public { INSIDE } else { "not https" };
                 return refuse(
                     Kind::Unavailable,
-                    format!("{at} names {address:?}, which is not https"),
+                    format!("{at} names {address:?}, which is {not}"),
                 );
             }
         }
@@ -477,7 +509,12 @@ impl Provider {
             Some(address) if self.way.own(address) => Ok(address),
             Some(address) => {
                 let address = clean(address);
-                let why = format!("the provider names {address:?}, which is not for programs");
+                let not = if self.way.public {
+                    INSIDE
+                } else {
+                    "not for programs"
+                };
+                let why = format!("the provider names {address:?}, which is {not}");
                 refuse(Kind::Unavailable, why)
             }
         }

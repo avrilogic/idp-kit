@@ -35,6 +35,7 @@ mod idp;
 mod key;
 mod line;
 mod provider;
+mod public;
 pub mod rights;
 #[cfg(feature = "testing")]
 pub mod testing;

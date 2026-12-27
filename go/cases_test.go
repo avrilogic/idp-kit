@@ -101,6 +101,44 @@ func TestDiscovery(t *testing.T) {
 	}
 }
 
+// A provider that a stranger has named leads nowhere inside.
+func TestPublic(t *testing.T) {
+	for _, c := range cases[struct {
+		Name, Issuer, Wish string
+		Switches           oidctest.Switches
+		Want               string
+	}](t, "public") {
+		there := oidctest.New()
+		there.Set(c.Switches)
+		s := there.Settings(back)
+		if c.Issuer != "" {
+			s.Issuer = c.Issuer
+		}
+		wish := idpkit.SignIn
+		if c.Wish == "separate" {
+			wish = idpkit.ToSeparate("sub-1")
+		}
+		p, err := idpkit.NewPublic(s)
+		if err != nil {
+			if c.Want != "wrong" || !strings.HasPrefix(err.Error(), "issuer ") {
+				t.Errorf("%s: %v", c.Name, err)
+			}
+			there.Close()
+			continue
+		}
+		address, trip, err := p.Begin(t.Context(), wish)
+		if err == nil {
+			_, err = p.Finish(t.Context(), trip, there.Visit(address))
+		}
+		there.Close()
+		check(t, c.Name, err, c.Want)
+		// Nobody listens there either, and that would be no reason.
+		if err != nil && !strings.Contains(err.Error(), "no public address") {
+			t.Errorf("%s: %v", c.Name, err)
+		}
+	}
+}
+
 func TestPeople(t *testing.T) {
 	for _, c := range cases[struct {
 		Name     string

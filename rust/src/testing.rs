@@ -49,6 +49,7 @@ use tokio::sync::watch;
 use url::form_urlencoded;
 
 use crate::Settings;
+use crate::public::HERE;
 use crate::web::LATER;
 pub use connect::CODE;
 pub use events::{Compared, Events};
@@ -200,6 +201,9 @@ pub struct TestProvider {
 impl Drop for TestProvider {
     fn drop(&mut self) {
         self.server.abort();
+        if let Ok(mut here) = HERE.lock() {
+            here.remove(&self.base);
+        }
     }
 }
 
@@ -212,6 +216,7 @@ impl TestProvider {
         let base = format!("http://127.0.0.1:{port}");
         // Another one had this port before.
         (LATER.lock().expect("nobody panics here")).remove(&base);
+        (HERE.lock().expect("nobody panics here")).insert(base.clone());
         let shared = Arc::new(Mutex::new(Shared {
             issuer: base.clone(),
             at: base.clone(),

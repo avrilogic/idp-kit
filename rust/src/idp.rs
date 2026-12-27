@@ -632,6 +632,7 @@ impl<S: KeyStore> Worker<S> {
                 if !same {
                     let line = Line::kept(&now.line)?;
                     let way = Arc::new(Way {
+                        public: false,
                         http: trusting(&now.ca)?,
                         at: line.at,
                         id: now.client_id.clone(),

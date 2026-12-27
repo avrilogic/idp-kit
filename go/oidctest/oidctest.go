@@ -168,6 +168,7 @@ func New() *Provider {
 	p.watch(mux)
 	p.Server = httptest.NewServer(mux)
 	p.Behind(p.URL, p.URL)
+	web.Here(p.Listener.Addr().String(), true)
 	p.Later(0)
 	return p
 }
@@ -218,6 +219,7 @@ func (p *Provider) Set(s Switches) {
 
 // Close stops it, also if somebody still waits for something new.
 func (p *Provider) Close() {
+	web.Here(p.Listener.Addr().String(), false)
 	p.CloseClientConnections()
 	p.Server.Close()
 }

@@ -20,7 +20,7 @@ name = "idp_kit"
 
 [features]
 # A provider for tests: a real server on this machine that misbehaves on request.
-testing = ["dep:axum", "tokio/net"]
+testing = ["dep:axum"]
 
 [dependencies]
 # Makes the program's own key. It is there anyway: TLS and signatures use it.
@@ -34,7 +34,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 url = "2"
 
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }

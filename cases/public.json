@@ -1,0 +1,21 @@
+[
+  { "name": "the provider for tests, and that one alone", "want": "ok" },
+  { "name": "an address inside", "issuer": "https://10.0.0.1", "want": "wrong" },
+  { "name": "this machine", "issuer": "https://127.0.0.1:8443", "want": "wrong" },
+  { "name": "this machine, in the clear", "issuer": "http://localhost:8840", "want": "wrong" },
+  { "name": "a public address without a name", "issuer": "https://93.184.215.14", "want": "wrong" },
+  { "name": "an address of the new kind", "issuer": "https://[2001:4860:4860::8888]/", "want": "wrong" },
+  { "name": "an address as one number", "issuer": "https://2130706433", "want": "wrong" },
+  { "name": "an address in other digits", "issuer": "https://0x7f.0.0.1", "want": "wrong" },
+  { "name": "an address with a dot behind", "issuer": "https://127.0.0.1./", "want": "wrong" },
+  { "name": "in the clear", "issuer": "http://id.example", "want": "wrong" },
+  { "name": "a name that leads inside", "issuer": "https://localhost:1", "want": "unavailable" },
+  { "name": "names a token endpoint inside", "switches": { "discovery": { "token_endpoint": "https://10.0.0.1/token" } }, "want": "unavailable" },
+  { "name": "names one with a name that leads inside", "switches": { "discovery": { "token_endpoint": "https://localhost:1/token" } }, "want": "unavailable" },
+  { "name": "names one on this machine in the clear", "switches": { "discovery": { "token_endpoint": "http://127.0.0.1:1/token" } }, "want": "unavailable" },
+  { "name": "names keys inside", "switches": { "discovery": { "jwks_uri": "https://169.254.169.254/keys" } }, "want": "unavailable" },
+  { "name": "names keys with a name that leads inside", "switches": { "discovery": { "jwks_uri": "https://localhost:1/keys" } }, "want": "unavailable" },
+  { "name": "names a page inside", "switches": { "discovery": { "authorization_endpoint": "https://192.168.1.1/" } }, "want": "unavailable" },
+  { "name": "takes requests inside", "wish": "separate", "switches": { "discovery": { "pushed_authorization_request_endpoint": "https://10.0.0.1/par" } }, "want": "unavailable" },
+  { "name": "takes them at a name that leads inside", "wish": "separate", "switches": { "discovery": { "pushed_authorization_request_endpoint": "https://localhost:1/par" } }, "want": "unavailable" }
+]

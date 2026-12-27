@@ -101,7 +101,23 @@ func (a *about) basic() bool {
 }
 
 // New checks the settings. It opens no connection.
-func New(s Settings) (*Provider, error) {
+func New(s Settings) (*Provider, error) { return made(s, false) }
+
+// NewPublic does the same for a provider that somebody has named whom the service
+// does not trust with its own network: the administrator of one of many customers.
+//
+// The service goes to public addresses only, for the description and for
+// everything that it names, and looks at the address that it connects to, not at
+// one from before. So no name can lead it to a private network, to this machine
+// or to the data service of a cloud. The issuer needs https and a name; a proxy
+// from the environment is not used. What is refused is Unavailable, with the
+// reason for the log.
+//
+// Every provider of oidctest that runs in this program is let through, and
+// nothing else.
+func NewPublic(s Settings) (*Provider, error) { return made(s, true) }
+
+func made(s Settings, public bool) (*Provider, error) {
 	for _, wrong := range []error{
 		web.Fits("issuer", s.Issuer), web.Fits("redirect", s.Redirect), web.Named(s.ClientID, string(s.ClientSecret)),
 	} {
@@ -109,8 +125,15 @@ func New(s Settings) (*Provider, error) {
 			return nil, wrong
 		}
 	}
+	client := web.Client(nil)
+	if public {
+		if u, err := url.Parse(s.Issuer); err != nil || !web.Open(u) {
+			return nil, fmt.Errorf("issuer %q: needs https and a name, as strangers can reach it", s.Issuer)
+		}
+		client = web.Public()
+	}
 	issuer := strings.TrimRight(s.Issuer, "/")
-	way := &web.Way{HTTP: web.Client(nil), At: issuer, ID: s.ClientID, Secret: string(s.ClientSecret), Issuer: issuer}
+	way := &web.Way{HTTP: client, Public: public, At: issuer, ID: s.ClientID, Secret: string(s.ClientSecret), Issuer: issuer}
 	return over(way, issuer, s.Redirect), nil
 }
 
@@ -365,8 +388,8 @@ func (p *Provider) discover(ctx context.Context) (*about, error) {
 		return nil, refuse(Unavailable, "%s names the issuer %q", at, web.Clean(a.Issuer))
 	}
 	for _, address := range []string{a.Authorize, a.Token, a.Keys} {
-		if u, err := url.Parse(address); err != nil || !web.Safe(u) {
-			return nil, refuse(Unavailable, "%s names %q, which is not https", at, web.Clean(address))
+		if !p.way.Fits(address) {
+			return nil, refuse(Unavailable, "%s names %q, which is %s", at, web.Clean(address), p.not("not https"))
 		}
 	}
 	// What this program asks for itself stays on the way that it trusts.
@@ -376,6 +399,14 @@ func (p *Provider) discover(ctx context.Context) (*about, error) {
 		}
 	}
 	return &a, nil
+}
+
+// not is what an address is that does not fit.
+func (p *Provider) not(usual string) string {
+	if p.way.Public {
+		return web.Inside
+	}
+	return usual
 }
 
 // keysFor are the keys that may have signed a token.

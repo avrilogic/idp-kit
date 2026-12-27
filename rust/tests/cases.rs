@@ -114,6 +114,56 @@ async fn discovery() {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Public {
+    name: String,
+    issuer: Option<String>,
+    #[serde(default)]
+    wish: String,
+    #[serde(default)]
+    switches: Switches,
+    want: String,
+}
+
+/// A provider that a stranger has named leads nowhere inside.
+#[tokio::test]
+async fn public() {
+    for case in cases::<Public>("public") {
+        let name = case.name;
+        let there = TestProvider::start().await;
+        there.set(case.switches);
+        let mut settings = there.settings(BACK);
+        settings.issuer = case.issuer.unwrap_or(settings.issuer);
+        let provider = match Provider::public(settings) {
+            Ok(provider) => provider,
+            Err(e) => {
+                assert_eq!(case.want, "wrong", "{name}: {e}");
+                assert!(e.to_string().starts_with("issuer "), "{name}: {e}");
+                continue;
+            }
+        };
+        let wish = match case.wish.as_str() {
+            "separate" => Wish::Separate {
+                subject: "sub-1".into(),
+            },
+            _ => Wish::SignIn,
+        };
+        let result = match provider.begin(wish).await {
+            Ok((address, trip)) => {
+                let query = there.visit(&address).await;
+                provider.finish(&trip, &query).await
+            }
+            Err(refusal) => Err(refusal),
+        };
+        assert_eq!(outcome(&result), case.want, "{name}: {result:?}");
+        // Nobody listens there either, and that would be no reason.
+        if let Err(e) = result {
+            assert!(e.reason.contains("no public address"), "{name}: {e:?}");
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct People {
     name: String,
     switches: Switches,
