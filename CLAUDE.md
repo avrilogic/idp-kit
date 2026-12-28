@@ -19,6 +19,8 @@ in [`jean/idp`](https://code.jeanavril.com/jean/idp).
   with `cases/moves.json`; the contract is `specs/003-accounts-from-services/contracts/http.md` in `jean/idp`.
 - Keys of agents and scripts: how one is written is in `token.rs` and `internal/token`, who comes with it in `guard/machine.rs` and `guard/machine.go`, with their cases in
   `cases/guard.json` (`machines`, `resources`); the contract is `specs/006-machines-and-agents/contracts/http.md` in `jean/idp`.
+- Another program that comes for itself: what it signs is in `key.rs` and `internal/web/key.go`, who comes with it in `guard/program.rs` and `guard/program.go`, with their cases in
+  `cases/programs.json`; the plan is `specs/016-service-identity/plan.md` in `jean/idp`.
 - The kit knows the protocol. No accounts, cookies, pages, stores or settings from the environment: that is where projects differ. For each store there is a
   port of two functions.
 - Few dependencies: `go-jose` in Go, `reqwest` and `jsonwebtoken` in Rust. Look up the newest version before adding or raising one.

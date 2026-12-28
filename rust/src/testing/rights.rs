@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
-use super::{CLIENT_ID, CLIENT_SECRET, Common, Shared, TestProvider, pairs, say};
+use super::{CLIENT_ID, CLIENT_SECRET, Common, Shared, TestProvider, pairs, programs, say};
 use crate::guard::{Log, Manifest, Mode, Settings};
 use crate::rights::{Level, Proof};
 
@@ -167,6 +167,11 @@ impl Shared {
         if reads >= 2 && !self.switches.format_1 {
             bundle["format"] = json!(2);
             bundle.insert("keys".into(), self.machines.wire());
+            if reads >= 3 {
+                bundle["format"] = json!(3);
+                bundle.insert("audience".into(), json!(programs::audience(self)));
+                bundle.insert("programs".into(), self.programs.wire());
+            }
         }
         self.change(&mut bundle, &self.switches.rights);
         Some(bundle)
@@ -243,9 +248,12 @@ pub(super) async fn bundle(
                     break wrong;
                 }
                 if !known {
-                    let used = form.get("used").map(String::as_str).unwrap_or_default();
-                    let used = used.split_whitespace().map(str::to_owned);
-                    shared.machines.used.extend(used);
+                    let used = |name: &str| {
+                        let ids = form.get(name).map(String::as_str).unwrap_or_default();
+                        ids.split_whitespace().map(str::to_owned)
+                    };
+                    shared.machines.used.extend(used("used"));
+                    shared.programs.used.extend(used("programs_used"));
                 }
                 known = true;
             }

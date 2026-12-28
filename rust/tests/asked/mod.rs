@@ -3,7 +3,9 @@
 
 use std::fmt;
 
-use idp_kit::rights::{Answer, By, Factor, Key, Needed, Now, Reason, Rights, Thing, Who};
+use idp_kit::rights::{
+    Answer, AsProgram, Bundle, By, Factor, Key, Needed, Now, Programs, Reason, Rights, Thing, Who,
+};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -14,6 +16,13 @@ pub struct File {
     pub cases: Vec<Case>,
     #[serde(default)]
     pub choices: Vec<Choices>,
+}
+
+impl File {
+    pub fn read(&self) -> (Rights, Programs) {
+        let (bundle, programs) = Bundle::with_programs(self.bundle.get().as_bytes()).unwrap();
+        (bundle.rights, programs)
+    }
 }
 
 /// Of which roles somebody can choose one.
@@ -30,7 +39,10 @@ pub struct Choices {
 #[serde(deny_unknown_fields)]
 pub struct Case {
     pub says: String,
+    #[serde(default)]
     pub who: String,
+    /// It asks for itself, and nobody does.
+    pub program: Option<String>,
     pub key: Option<Made>,
     pub chosen: Option<String>,
     pub action: String,
@@ -143,10 +155,20 @@ impl<'a> Asked<'a> {
 }
 
 impl Case {
-    pub fn ask(&self, rights: &Rights, times: Times) -> Said {
+    pub fn ask(&self, rights: &Rights, programs: &Programs, times: Times) -> Said {
         let asked = Asked::new(self, times);
+        if let Some(program) = self.program(rights, programs) {
+            return Said(program.check(&self.action, &asked.thing, &asked.now));
+        }
         let keys: Vec<&str> = asked.keys.iter().map(String::as_str).collect();
         Said(rights.check(&asked.who(&keys), &self.action, &asked.thing, &asked.now))
+    }
+
+    pub fn program<'a>(&self, rights: &'a Rights, programs: &'a Programs) -> Option<AsProgram<'a>> {
+        let known = |id: &String| programs.all.get(id).map(|known| &*known.given);
+        self.program
+            .as_ref()
+            .map(|id| rights.for_program(known(id)))
     }
 }
 

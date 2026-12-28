@@ -168,6 +168,7 @@ func (p *Provider) bundle(w http.ResponseWriter, r *http.Request) {
 		if !known {
 			known = true // what a program signed is good for one look
 			p.machines.used = append(p.machines.used, strings.Fields(r.PostFormValue("used"))...)
+			p.programs.used = append(p.programs.used, strings.Fields(r.PostFormValue("programs_used"))...)
 		}
 		if p.given.manifest == nil {
 			return &reply{status: http.StatusNotFound, body: map[string]string{"error": "no manifest is accepted yet"}}, nil
@@ -240,6 +241,9 @@ func (p *Provider) rights(reads int) map[string]any {
 	}
 	if reads >= 2 && !p.switches.Format1 {
 		bundle["format"], bundle["keys"] = 2, p.machines.wire()
+		if reads >= 3 {
+			bundle["format"], bundle["audience"], bundle["programs"] = 3, p.audience(), p.programs.wire()
+		}
 	}
 	p.change(bundle, p.switches.Rights)
 	return bundle

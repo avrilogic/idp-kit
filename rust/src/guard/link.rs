@@ -1,5 +1,6 @@
 //! The way to idp: the manifest there, the rights back.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -12,6 +13,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::Inner;
+use super::machine::Used;
 use crate::Wrong;
 use crate::rights::Bundle;
 use crate::web::{Answer, PATIENCE, Way, Ways, clean, refused};
@@ -28,6 +30,12 @@ const APART_AT_MOST: Duration = Duration::from_secs(30);
 /// So often the time of the last answer is kept, in seconds. After a restart
 /// the rights then look older than they are, never newer.
 const KEPT_EVERY: i64 = 60;
+
+/// The formats of the rights that this kit reads: with keys, and with programs.
+/// The second is asked for only if the program takes others in: that is how idp
+/// knows it.
+const KEYS: i64 = 2;
+const PROGRAMS: i64 = 3;
 
 /// Whatever went wrong in the program's store.
 pub type StoreError = Box<dyn std::error::Error + Send + Sync>;
@@ -58,8 +66,10 @@ pub(super) struct Link<S> {
     text: String,
     kept: i64,
     /// Ask for the rights also if they are the same. Ours are of an idp that knew
-    /// no keys, or of a kit, and idp counts keys in its versions.
+    /// no keys or programs, or of a kit, and idp counts them in its versions.
     whole: bool,
+    /// The newest format that was asked for.
+    reads: i64,
     /// When somebody last did not want to wait for the next question.
     hurried: Option<Instant>,
     /// What was logged last about the manifest.
@@ -76,6 +86,7 @@ impl<S: Store> Link<S> {
             text: String::new(),
             kept: 0,
             whole: false,
+            reads: KEYS,
             hurried: None,
             said: String::new(),
             ways,
@@ -92,7 +103,9 @@ impl<S: Store> Link<S> {
     async fn go_by(&mut self, way: Arc<Way>) -> Result<(), Wrong> {
         let before = self.way.replace(way);
         if before.is_some_and(|before| before.id != self.id()) {
-            self.inner.set(|held| held.bundle = None);
+            self.inner.set(|held| {
+                (held.bundle, held.programs) = (None, Arc::default());
+            });
         }
         if self.inner.held().bundle.is_none() {
             self.take_what_was_kept().await?;
@@ -112,19 +125,20 @@ impl<S: Store> Link<S> {
         let read = || {
             let kept: Kept = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let text = kept.bundle.to_string();
-            let bundle = Bundle::read(text.as_bytes())?;
-            if bundle.program != self.id() {
-                return Err(format!("they are for {:?}", clean(&bundle.program)));
+            let read = Bundle::with_programs(text.as_bytes())?;
+            if read.0.program != self.id() {
+                return Err(format!("they are for {:?}", clean(&read.0.program)));
             }
-            Ok((kept.heard, text, bundle))
+            Ok((kept.heard, text, read))
         };
         match read() {
             Err(e) => self
                 .inner
                 .say(true, format!("the kept rights are no use: {e}")),
-            Ok((heard, text, bundle)) => {
+            Ok((heard, text, (bundle, programs))) => {
                 self.inner.set(|held| {
                     held.bundle = Some(Arc::new(bundle));
+                    held.programs = Arc::new(programs);
                     held.heard = heard;
                 });
                 (self.text, self.kept, self.whole) = (text, heard, true);
@@ -255,24 +269,35 @@ impl<S: Store> Link<S> {
 
     /// Asks for the rights. True: there were newer ones. False: ours are the
     /// newest. None: it was waiting, and somebody is in a hurry.
-    async fn fetch(&mut self, wait: u64, used: &[String]) -> Result<Option<bool>, String> {
+    async fn fetch(&mut self, wait: u64, used: &Used) -> Result<Option<bool>, String> {
+        let reads = match self.inner.takes_programs() {
+            true => PROGRAMS,
+            false => KEYS,
+        };
+        if self.reads != reads {
+            (self.reads, self.whole) = (reads, true);
+        }
         let own = self.inner.held().bundle.as_ref().map(|b| (b.at, b.format));
-        let have = own.filter(|(_, format)| *format != 1 || !self.whole);
+        let have = own.filter(|(_, format)| *format >= reads || !self.whole);
         let have = have.map(|(at, _)| at.to_string());
         let own = own.map(|(at, _)| at);
-        let used = used.join(" ");
+        let list = |ids: &BTreeSet<String>| Vec::from_iter(ids.iter().cloned()).join(" ");
+        let (keys, programs) = (list(&used.keys), list(&used.programs));
         let (seconds, mode) = (wait.to_string(), self.inner.mode.to_string());
+        let reads = reads.to_string();
         let mut form = vec![
             ("wait", seconds.as_str()),
             ("mode", mode.as_str()),
-            ("reads", "2"),
+            ("reads", reads.as_str()),
         ];
         form.extend(have.as_deref().map(|at| ("have", at)));
         if self.inner.knows_where.load(Ordering::Relaxed) {
             form.push(("where", "known"));
         }
-        if !used.is_empty() {
-            form.push(("used", &used));
+        for (name, ids) in [("used", &keys), ("programs_used", &programs)] {
+            if !ids.is_empty() {
+                form.push((name, ids));
+            }
         }
         let time = Duration::from_secs(wait) + PATIENCE;
         let answer = tokio::select! {
@@ -282,7 +307,7 @@ impl<S: Store> Link<S> {
         let heard = self.inner.clock();
         match answer.status {
             StatusCode::OK => {
-                let bundle = Bundle::read(&answer.body)
+                let (bundle, programs) = Bundle::with_programs(&answer.body)
                     .map_err(|e| format!("rights that this kit cannot read: {}", clean(&e)))?;
                 if bundle.program != self.id() {
                     let whose = clean(&bundle.program);
@@ -298,6 +323,7 @@ impl<S: Store> Link<S> {
                 let at = bundle.at;
                 self.inner.set(|held| {
                     held.bundle = Some(Arc::new(bundle));
+                    held.programs = Arc::new(programs);
                     held.heard = heard;
                 });
                 self.whole = false;

@@ -2,7 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, ParsedPublicKey};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use idp_rights as r;
+use jsonwebtoken::DecodingKey;
 use serde::Deserialize;
 
 /// The rights in one program, with where they stand in time.
@@ -16,7 +20,8 @@ pub struct Bundle {
     pub manifest: i64,
     /// Who can help somebody who lacks a right.
     pub help: Vec<String>,
-    /// How it was written. 1 is that of an idp that knows no keys yet.
+    /// How it was written. 1 is that of an idp that knows no keys yet, 2 that of
+    /// one that says nothing about programs.
     pub format: i64,
     /// The keys of agents and scripts for this program, by their id.
     pub issued: BTreeMap<String, Issued>,
@@ -51,6 +56,44 @@ pub struct IssuedSecret {
     pub until: Option<i64>,
 }
 
+/// The other programs that may ask here for themselves.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Programs {
+    /// How this program is called in what the others sign. Empty: idp does not
+    /// know yet that programs can ask.
+    pub audience: String,
+    /// Each of them, by its id.
+    pub all: BTreeMap<String, Known>,
+}
+
+/// Another program, as idp describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Known {
+    /// What it is called.
+    pub name: String,
+    /// What it was given here, by name.
+    pub given: Vec<r::Grant>,
+    pub(crate) keys: Vec<PublicKey>,
+}
+
+/// The public half of a program's own key: EC on P-256, its two numbers in
+/// base64url.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "WirePublicKey")]
+pub(crate) struct PublicKey {
+    x: String,
+    y: String,
+}
+
+impl PublicKey {
+    /// None: this cannot happen, both were read before.
+    pub fn decoding(&self) -> Option<DecodingKey> {
+        DecodingKey::from_ec_components(&self.x, &self.y).ok()
+    }
+}
+
 /// A point in the life of the rights: the epoch and the version within it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct At {
@@ -74,12 +117,25 @@ impl Bundle {
     /// What is wrong with it. That includes everything this kit does not know:
     /// it must not guess what a new kind of rule would have taken away.
     pub fn read(json: &[u8]) -> Result<Bundle, String> {
+        Bundle::with_programs(json).map(|(bundle, _)| bundle)
+    }
+
+    /// The same, and which other programs may ask for themselves.
+    ///
+    /// # Errors
+    ///
+    /// As with [`Bundle::read`].
+    pub fn with_programs(json: &[u8]) -> Result<(Bundle, Programs), String> {
         let b: Wire = serde_json::from_slice(json).map_err(|e| e.to_string())?;
-        if !matches!(b.format, 1 | 2) {
+        if !matches!(b.format, 1..=3) {
             return Err(format!("format {} is not known", b.format));
         }
-        if (b.format == 2) != b.keys.is_some() {
+        if (b.format >= 2) != b.keys.is_some() {
             return Err("keys belong to format 2".into());
+        }
+        let said = [b.programs.is_some(), b.audience.is_some()];
+        if said != [b.format == 3; 2] {
+            return Err("programs and audience belong to format 3".into());
         }
         let keys = b.keys.unwrap_or_default().into_iter();
         let issued = keys.map(|(id, key)| match key.read() {
@@ -101,6 +157,21 @@ impl Bundle {
             until: g.until,
             on: g.on.map(|t| r::Thing::new(t.kind, t.id)),
         };
+        let given = |grants: Vec<Grant>| grants.into_iter().map(grant).collect();
+        let programs = b.programs.unwrap_or_default().into_iter();
+        let programs = Programs {
+            audience: b.audience.unwrap_or_default(),
+            all: programs
+                .map(|(id, program)| {
+                    let known = Known {
+                        name: program.name,
+                        given: given(program.roles),
+                        keys: program.keys,
+                    };
+                    (id, known)
+                })
+                .collect(),
+        };
         let rights = r::Rights {
             fresh: r::Fresh {
                 manage: b.fresh.manage,
@@ -113,7 +184,7 @@ impl Bundle {
             people: b
                 .people
                 .into_iter()
-                .map(|(sub, grants)| (sub, grants.into_iter().map(grant).collect()))
+                .map(|(sub, grants)| (sub, given(grants)))
                 .collect(),
             rules: b
                 .rules
@@ -121,7 +192,7 @@ impl Bundle {
                 .map(Rule::read)
                 .collect::<Result<_, _>>()?,
         };
-        Ok(Bundle {
+        let bundle = Bundle {
             program: b.program,
             at: At {
                 epoch: b.epoch,
@@ -132,7 +203,8 @@ impl Bundle {
             format: b.format,
             issued: issued.collect::<Result<_, _>>()?,
             rights,
-        })
+        };
+        Ok((bundle, programs))
     }
 }
 
@@ -157,6 +229,43 @@ struct Wire {
     #[serde(default)]
     rules: Vec<Rule>,
     keys: Option<BTreeMap<String, WireKey>>,
+    audience: Option<String>,
+    programs: Option<BTreeMap<String, WireProgram>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireProgram {
+    name: String,
+    keys: Vec<PublicKey>,
+    roles: Vec<Grant>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WirePublicKey {
+    crv: String,
+    kty: String,
+    x: String,
+    y: String,
+}
+
+impl TryFrom<WirePublicKey> for PublicKey {
+    type Error = String;
+
+    fn try_from(key: WirePublicKey) -> Result<PublicKey, String> {
+        let WirePublicKey { crv, kty, x, y } = key;
+        let number = |text: &str| URL_SAFE_NO_PAD.decode(text).ok().filter(|n| n.len() == 32);
+        let (Some(first), Some(second)) = (number(&x), number(&y)) else {
+            return Err("a public key is none".into());
+        };
+        let point = [&[4], &*first, &*second].concat();
+        let on_the_curve = ParsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point).is_ok();
+        if (crv.as_str(), kty.as_str(), on_the_curve) != ("P-256", "EC", true) {
+            return Err("a public key is not one on P-256".into());
+        }
+        Ok(PublicKey { x, y })
+    }
 }
 
 #[derive(Deserialize)]

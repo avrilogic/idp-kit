@@ -322,6 +322,47 @@ func (i *Idp) Provider() *Provider {
 	return i.provider
 }
 
+// ProofFor proves to another program at the same idp who this one is, for the
+// header Authorization:
+//
+//	proof, err := idp.ProofFor("field-notes")
+//	if err != nil {
+//		return err
+//	}
+//	request.Header.Set("Authorization", string(proof))
+//
+// Ask for a new one for each call, also for one that is sent a second time: it is
+// good for a minute, for that program, once. Send it over https only. What this
+// program may do there is given at idp; idp is not asked now and may be away.
+//
+// The program is what the other one is called at idp. It belongs into the
+// settings, never take it from an answer: whoever may say it gets a proof that is
+// good elsewhere.
+//
+// The error: there is nothing to prove with, because the program is not connected
+// or has found out that it is a copy. Or that cannot be the name of a program.
+func (i *Idp) ProofFor(program string) (Secret, error) {
+	strange := func(r rune) bool {
+		return !strings.ContainsRune("-._~", r) && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
+	}
+	if program == "" || strings.ContainsFunc(program, strange) {
+		return "", fmt.Errorf("program %q: this is no id", web.Clean(program))
+	}
+	way := i.ways.Now()
+	if way == nil || !way.Signs() {
+		why := "there is no key that idp knows"
+		if s := i.State(); s.Status == Trouble {
+			why = s.Reason
+		}
+		return "", fmt.Errorf("not connected with idp: %s", why)
+	}
+	signed, err := way.Key.ForProgram(way.ID, way.Issuer+"/programs/"+program)
+	if err != nil {
+		return "", fmt.Errorf("the program's own key does not sign: %w", err)
+	}
+	return Secret("Bearer " + signed), nil
+}
+
 // Connect connects by a line that an administrator pasted, also anew, with a new
 // key. An older connection goes on until the new one stands. It returns how the
 // first try ended.

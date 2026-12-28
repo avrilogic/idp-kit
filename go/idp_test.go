@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
+	"net/http"
 	"net/url"
 	"reflect"
 	"runtime"
@@ -404,9 +405,15 @@ func TestACopyIsNotTheOriginal(t *testing.T) {
 	if i.Provider() != nil {
 		t.Error("it signs people in, at first")
 	}
+	if _, err := i.ProofFor("field-notes"); err == nil {
+		t.Error("it signs for programs, at first")
+	}
 	const reason = "idp knows this program at http://localhost, not at https://test.example.org: this one is a copy, or it has moved"
 	if s := until(t, i, is(idpkit.Trouble)); s.Why != idpkit.Elsewhere || s.Reason != reason || i.Provider() != nil {
 		t.Errorf("%+v", s)
+	}
+	if _, err := i.ProofFor("field-notes"); err == nil || err.Error() != "not connected with idp: "+reason {
+		t.Error(err)
 	}
 	time.Sleep(200 * time.Millisecond)
 	asked(t, there, "/permissions/manifest", 0)
@@ -416,6 +423,78 @@ func TestACopyIsNotTheOriginal(t *testing.T) {
 	there.MoveProgram(elsewhere.Redirect)
 	i, _ = open(t, "", elsewhere, copied)
 	until(t, i, is(idpkit.Connected))
+}
+
+// It says to another program who it is, and idp is not asked for it.
+func TestAProofForAnotherProgram(t *testing.T) {
+	there := provider(t)
+	i, _ := open(t, "", about(), &memory{})
+	refused := func(id string) string {
+		t.Helper()
+		proof, err := i.ProofFor(id)
+		if err == nil || proof != "" {
+			t.Fatalf("%q: it signs", id)
+		}
+		return err.Error()
+	}
+	if why := refused(oidctest.ClientID); why != "not connected with idp: there is no key that idp knows" {
+		t.Error(why)
+	}
+	connect(t, i, there.Line())
+	for _, id := range []string{"", "field notes", "a/b", "https://evil.example"} {
+		if why := refused(id); !strings.HasSuffix(why, ": this is no id") {
+			t.Error(why)
+		}
+	}
+
+	// The other side is the same kit. idp says what the key of this one is.
+	key := there.Registration()["jwks"].(map[string]any)["keys"].([]any)[0]
+	there.Set(oidctest.Switches{Rights: map[string]any{"programs": map[string]any{oidctest.ClientID: map[string]any{
+		"name": "Digest", "keys": []any{key}, "roles": []any{map[string]any{"id": "g1", "role": "editor"}},
+	}}}})
+	g, err := guard.With(t.Context(), i, manifest, guard.Idp, quiet, &memory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.TakesPrograms()
+	proofFor := func(id string) string { return string(must(i.ProofFor(id))) }
+	good := proofFor(oidctest.ClientID)
+	if said := fmt.Sprintf("%v %+v %#v", idpkit.Secret(good), idpkit.Secret(good), idpkit.Secret(good)); strings.Contains(said, good) {
+		t.Error("it is printed")
+	}
+	who, no := g.Caller(t.Context(), good)
+	if no != nil || who.Program == nil || who.Program.By() != "Digest (program)" || !g.CheckProgram(who.Program, "page.edit", nil, rights.Now{}).Yes() {
+		t.Fatalf("%+v %v", who, no)
+	}
+
+	// idp is away, and each call has a proof of its own.
+	there.Set(oidctest.Switches{Down: true})
+	next := proofFor(oidctest.ClientID)
+	if _, no := g.Caller(t.Context(), next); no != nil || next == good {
+		t.Error(no)
+	}
+	if _, no := g.Caller(t.Context(), proofFor("wiki")); no == nil || !strings.HasSuffix(no.Reason, "/programs/wiki, not for this program") {
+		t.Error(no)
+	}
+
+	// idp does not take it for what the program signs for idp.
+	there.Set(oidctest.Switches{})
+	res := must(http.PostForm(there.URL+"/token", url.Values{
+		"client_id": {oidctest.ClientID}, "client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
+		"client_assertion": {strings.TrimPrefix(proofFor(oidctest.ClientID), "Bearer ")},
+	}))
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Error(res.Status)
+	}
+
+	// idp knows it no more, and so nobody is told that it does.
+	there.Forget()
+	_, _, _ = i.Provider().Begin(t.Context(), idpkit.SignIn)
+	until(t, i, is(idpkit.Trouble))
+	if why := refused(oidctest.ClientID); !strings.HasPrefix(why, "not connected with idp: ") {
+		t.Error(why)
+	}
 }
 
 func must[T any](v T, err error) T {

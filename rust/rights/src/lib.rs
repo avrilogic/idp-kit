@@ -29,7 +29,7 @@ mod network;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-pub use check::{Grants, Step};
+pub use check::{AsProgram, Grants, Step};
 pub use network::{Network, NoNetwork};
 
 /// What an action does if the wrong person does it once.
@@ -72,7 +72,7 @@ pub struct Action {
     pub on: Vec<String>,
     /// What it asks for besides the right.
     pub proof: Option<Proof>,
-    /// Never by a key or an agent.
+    /// Never by a key, an agent or a program.
     pub person_only: bool,
 }
 
@@ -149,11 +149,12 @@ pub struct Rule {
 /// Whom a rule concerns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Whom {
-    /// Everybody, in person or by a key.
+    /// Everybody, in person or by a key, and programs that ask for themselves.
     Everybody,
     /// These, in person or by a key.
     People(BTreeSet<String>),
-    /// Keys and agents, not their owners in person.
+    /// What has no person in front of it: keys and agents, not their owners in
+    /// person, and programs that ask for themselves.
     Keys,
 }
 
@@ -353,7 +354,7 @@ pub enum Reason {
     Mistake,
     /// They may not use the program.
     NotLetIn,
-    /// Only in person, never by a key.
+    /// Only in person, never by a key or a program.
     PersonOnly,
     /// The key was not made for it.
     Key,
@@ -363,7 +364,7 @@ pub enum Reason {
     OtherRole,
     /// The rule with this id, and signing in again would not help.
     Rule(String),
-    /// It asks for a proof that a key cannot give.
+    /// It asks for a proof that neither a key nor a program can give.
     Proof,
 }
 

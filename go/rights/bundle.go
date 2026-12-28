@@ -2,6 +2,9 @@ package rights
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,11 +25,33 @@ type Bundle struct {
 	Manifest int64
 	// Help names who can help somebody who lacks a right.
 	Help []string
-	// Format is how it was written. 1 is that of an idp that knows no keys yet.
+	// Format is how it was written. 1 is that of an idp that knows no keys yet, 2
+	// that of one that says nothing about programs.
 	Format int64
 	// Issued holds the keys of agents and scripts for this program, by their id.
 	Issued map[string]Issued
+	// Programs are the others that may ask here for themselves.
+	Programs Programs
 	Rights
+}
+
+// Programs are other programs, as idp describes them to this one.
+type Programs struct {
+	// Audience is how this program is called in what the others sign. Empty: idp
+	// does not know yet that programs can ask.
+	Audience string
+	// All of them, by their ids.
+	All map[string]*Known
+}
+
+// Known is another program.
+type Known struct {
+	// Name is what it is called.
+	Name string
+	// Given is what it was given here, by name.
+	Given []Grant
+	// Keys are the public halves of its own: EC on P-256.
+	Keys []*ecdsa.PublicKey
 }
 
 // Issued is a key that idp gave to an agent or a script of somebody.
@@ -81,17 +106,18 @@ type wire struct {
 		Proof      string   `json:"proof"`
 		PersonOnly bool     `json:"person_only"`
 	} `json:"actions"`
-	Things   map[string][]string `json:"things"`
-	Roles    map[string][]string `json:"roles"`
-	Everyone []string            `json:"everyone"`
-	People   map[string][]struct {
-		ID    string `json:"id"`
-		Role  string `json:"role"`
-		Until *int64 `json:"until"`
-		On    *Thing `json:"on"`
-	} `json:"people"`
-	Rules []wireRule `json:"rules"`
-	Keys  map[string]struct {
+	Things   map[string][]string    `json:"things"`
+	Roles    map[string][]string    `json:"roles"`
+	Everyone []string               `json:"everyone"`
+	People   map[string][]wireGrant `json:"people"`
+	Rules    []wireRule             `json:"rules"`
+	Audience *string                `json:"audience"`
+	Programs map[string]struct {
+		Name  *string      `json:"name"`
+		Keys  *[]wireKey   `json:"keys"`
+		Roles *[]wireGrant `json:"roles"`
+	} `json:"programs"`
+	Keys map[string]struct {
 		Sub     string    `json:"sub"`
 		Name    *string   `json:"name"`
 		Agent   *bool     `json:"agent"`
@@ -102,6 +128,46 @@ type wire struct {
 			Until *int64 `json:"until"`
 		} `json:"secrets"`
 	} `json:"keys"`
+}
+
+type wireGrant struct {
+	ID    string `json:"id"`
+	Role  string `json:"role"`
+	Until *int64 `json:"until"`
+	On    *Thing `json:"on"`
+}
+
+func grants(all []wireGrant) []Grant {
+	given := make([]Grant, len(all))
+	for i, g := range all {
+		given[i] = Grant(g)
+	}
+	return given
+}
+
+// wireKey is the public half of a program's own key.
+type wireKey struct {
+	Crv string `json:"crv"`
+	Kty string `json:"kty"`
+	X   string `json:"x"`
+	Y   string `json:"y"`
+}
+
+func (k wireKey) read() (*ecdsa.PublicKey, error) {
+	wrong := errors.New("a public key is not one on P-256")
+	point := []byte{4}
+	for _, text := range []string{k.X, k.Y} {
+		number, err := base64.RawURLEncoding.Strict().DecodeString(text)
+		if err != nil || len(number) != 32 || len(text) != 43 {
+			return nil, wrong
+		}
+		point = append(point, number...)
+	}
+	key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	if err != nil || k.Crv != "P-256" || k.Kty != "EC" {
+		return nil, wrong
+	}
+	return key, nil
 }
 
 type wireRule struct {
@@ -145,19 +211,22 @@ func Read(raw []byte) (*Bundle, error) {
 	if err := strict(raw, &w); err != nil {
 		return nil, err
 	}
-	if w.Format != 1 && w.Format != 2 {
+	if w.Format < 1 || w.Format > 3 {
 		return nil, fmt.Errorf("format %d is not known", w.Format)
 	}
 	if w.Program == "" || w.Epoch == nil || w.Version == nil || w.Manifest == nil || w.Fresh == nil ||
 		w.Fresh.Manage == nil || w.Fresh.Other == nil || w.Actions == nil || w.Roles == nil || w.People == nil {
 		return nil, errors.New("something is missing")
 	}
-	if (w.Format == 2) != (w.Keys != nil) {
+	if (w.Format >= 2) != (w.Keys != nil) {
 		return nil, errors.New("keys belong to format 2")
+	}
+	if third := w.Format == 3; third != (w.Programs != nil) || third != (w.Audience != nil) {
+		return nil, errors.New("programs and audience belong to format 3")
 	}
 	b := &Bundle{
 		Program: w.Program, At: At{*w.Epoch, *w.Version}, Manifest: *w.Manifest, Help: w.Help,
-		Format: w.Format, Issued: map[string]Issued{},
+		Format: w.Format, Issued: map[string]Issued{}, Programs: Programs{All: map[string]*Known{}},
 		Rights: Rights{
 			FreshManage: *w.Fresh.Manage, FreshOther: *w.Fresh.Other,
 			Actions: map[string]Action{}, Things: w.Things, Roles: map[string]map[string]bool{},
@@ -177,11 +246,25 @@ func Read(raw []byte) (*Bundle, error) {
 	for role, actions := range w.Roles {
 		b.Roles[role] = set(actions)
 	}
-	for sub, grants := range w.People {
-		b.People[sub] = make([]Grant, len(grants))
-		for i, g := range grants {
-			b.People[sub][i] = Grant(g)
+	for sub, given := range w.People {
+		b.People[sub] = grants(given)
+	}
+	if w.Audience != nil {
+		b.Programs.Audience = *w.Audience
+	}
+	for id, p := range w.Programs {
+		if p.Name == nil || p.Keys == nil || p.Roles == nil {
+			return nil, fmt.Errorf("program %s: something is missing", id)
 		}
+		known := &Known{Name: *p.Name, Given: grants(*p.Roles)}
+		for _, k := range *p.Keys {
+			key, err := k.read()
+			if err != nil {
+				return nil, fmt.Errorf("program %s: %w", id, err)
+			}
+			known.Keys = append(known.Keys, key)
+		}
+		b.Programs.All[id] = known
 	}
 	for _, r := range w.Rules {
 		rule, err := r.read()

@@ -91,30 +91,47 @@ type answer struct {
 }
 
 type question struct {
-	Says    string   `json:"says"`
-	Mode    string   `json:"mode"`
-	ID      string   `json:"id"`
-	Sub     string   `json:"sub"`
-	Roles   []string `json:"roles"`
-	Also    []string `json:"also"`
-	Machine string   `json:"machine"`
-	Key     any      `json:"key"`
-	Chosen  string   `json:"chosen"`
-	Choices []string `json:"choices"`
-	Action  string   `json:"action"`
-	Thing   []string `json:"thing"`
-	Now     struct {
-		From     netip.Addr `json:"from"`
-		SignedIn *int64     `json:"signed_in"`
-		With     string     `json:"with"`
-	} `json:"now"`
-	Heard  int64          `json:"heard"`
-	Log    string         `json:"log"`
-	Person string         `json:"person"`
-	JSON   map[string]any `json:"json"`
+	Says    string         `json:"says"`
+	Mode    string         `json:"mode"`
+	ID      string         `json:"id"`
+	Sub     string         `json:"sub"`
+	Roles   []string       `json:"roles"`
+	Also    []string       `json:"also"`
+	Machine string         `json:"machine"`
+	Key     any            `json:"key"`
+	Chosen  string         `json:"chosen"`
+	Choices []string       `json:"choices"`
+	Action  string         `json:"action"`
+	Thing   []string       `json:"thing"`
+	Now     circumstances  `json:"now"`
+	Heard   int64          `json:"heard"`
+	Log     string         `json:"log"`
+	Person  string         `json:"person"`
+	JSON    map[string]any `json:"json"`
 	// Challenge is the header of the 403 to a machine.
 	Challenge string `json:"challenge"`
 	Logs      string `json:"logs"`
+}
+
+type circumstances struct {
+	From     netip.Addr `json:"from"`
+	SignedIn *int64     `json:"signed_in"`
+	With     string     `json:"with"`
+}
+
+func (c circumstances) read() rights.Now {
+	factors := map[string]rights.Factor{
+		"": rights.Unknown, "password": rights.Password, "second_factor": rights.SecondFactor, "passkey": rights.Passkey,
+	}
+	return rights.Now{From: c.From, SignedIn: c.SignedIn, With: factors[c.With]}
+}
+
+func things(all []string) (things []rights.Thing) {
+	for _, text := range all {
+		kind, id, _ := strings.Cut(text, ":")
+		things = append(things, rights.Thing{Kind: kind, ID: id})
+	}
+	return things
 }
 
 func cases(t *testing.T) (f file, manifest []byte) {
@@ -306,9 +323,6 @@ func TestQuestions(t *testing.T) {
 	f, manifest := cases(t)
 	there := idp(t)
 	there.Set(oidctest.Switches{Silent: true})
-	factors := map[string]rights.Factor{
-		"": rights.Unknown, "password": rights.Password, "second_factor": rights.SecondFactor, "passkey": rights.Passkey,
-	}
 	for _, q := range f.Questions {
 		t.Run(q.Says, func(t *testing.T) {
 			mode, err := guard.ParseMode(q.Mode)
@@ -344,12 +358,7 @@ func TestQuestions(t *testing.T) {
 					t.Errorf("choices %q, want %q", names, q.Choices)
 				}
 			}
-			var thing []rights.Thing
-			for _, text := range q.Thing {
-				kind, id, _ := strings.Cut(text, ":")
-				thing = append(thing, rights.Thing{Kind: kind, ID: id})
-			}
-			now := rights.Now{From: q.Now.From, SignedIn: q.Now.SignedIn, With: factors[q.Now.With]}
+			thing, now := things(q.Thing), q.Now.read()
 			// Twice, and it is logged once.
 			g.Check(who, q.Action, thing, now)
 			d := g.Check(who, q.Action, thing, now)

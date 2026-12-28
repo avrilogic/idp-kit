@@ -115,7 +115,13 @@ impl Shared {
             let Some(program) = self.connected.program.clone() else {
                 return false;
             };
-            let Some(claims) = signed(self, &text("client_assertion"), &program.key) else {
+            let assertion = text("client_assertion");
+            // What it signs for other programs says so, and is none for idp.
+            let header = jsonwebtoken::decode_header(&assertion);
+            if header.is_ok_and(|header| header.typ.is_some_and(|typ| typ != "JWT")) {
+                return false;
+            }
+            let Some(claims) = signed(self, &assertion, &program.key) else {
                 return false;
             };
             let bearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";

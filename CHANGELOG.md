@@ -2,6 +2,15 @@
 
 What each version of idp-kit brings, for Go and Rust alike. What the numbers mean: [docu/publishing.md](docu/publishing.md#versions).
 
+## Not released yet
+
+Nothing to do for whoever comes from 1.1.
+
+- **Programs that come for themselves:** one program calls another with a proof that it signs with its own key, and has the roles there that it was given at idp. Nobody
+  makes a password or a key for it ([how](docu/use.md#another-program-that-comes-for-itself)). Needs an idp that gives bundles in format 3, and changes nothing until a
+  program says `takes_programs()` / `TakesPrograms()`
+- In `idp-rights`: `Rights::for_program`
+
 ## 1.1.0 — 2026-12-27
 
 Nothing to do for whoever comes from 1.0.

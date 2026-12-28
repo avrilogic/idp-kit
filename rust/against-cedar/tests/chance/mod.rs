@@ -36,6 +36,7 @@ impl Chance {
 
 const TIME: i64 = 1_800_000_000;
 const PEOPLE: [&str; 6] = ["ada", "bob", "cleo", "dan", "eve", "finn"];
+const PROGRAMS: [&str; 3] = ["ada", "digest", "scribe"];
 const ACTIONS: [&str; 7] = [
     "a.read", "a.edit", "b.read", "b.drop", "c.run", "c.rule", "d.old",
 ];
@@ -95,26 +96,18 @@ pub fn bundle(c: &mut Chance) -> Value {
     for role in ROLES.iter().filter(|r| **r != "gone") {
         roles.insert((*role).into(), json!(c.some(&ACTIONS, 50)));
     }
-    let mut people = Map::new();
+    let (mut people, mut programs) = (Map::new(), Map::new());
     let mut n = 0;
     for who in PEOPLE {
-        if c.now_and_then(12) {
-            continue;
+        if !c.now_and_then(12) {
+            people.insert(who.into(), json!(given(c, &mut n)));
         }
-        let mut grants = vec![];
-        for _ in 0..c.below(4) {
-            n += 1;
-            let mut g = json!({ "id": format!("g{n}"), "role": c.one(&ROLES) });
-            if c.now_and_then(25) {
-                g["until"] = json!(TIME + c.one(&[-1, 0, 1, 1000]));
-            }
-            if c.now_and_then(40) {
-                let kind = c.one(&["box", "book", "page"]);
-                g["on"] = json!({ "kind": kind, "id": c.one(&["1", "2"]) });
-            }
-            grants.push(g);
+    }
+    for id in PROGRAMS {
+        if !c.now_and_then(12) {
+            let known = json!({ "name": id, "keys": [], "roles": given(c, &mut n) });
+            programs.insert(id.into(), known);
         }
-        people.insert(who.into(), json!(grants));
     }
     let mut rules = vec![];
     for n in 1..=c.below(4) {
@@ -141,15 +134,33 @@ pub fn bundle(c: &mut Chance) -> Value {
         rules.push(json!({ "id": format!("r{n}"), "who": who, "what": what, "unless": unless }));
     }
     json!({
-        "format": 1, "program": "p", "epoch": 1, "version": 1, "manifest": 1,
+        "format": 3, "program": "p", "audience": "p", "keys": {}, "epoch": 1, "version": 1, "manifest": 1,
         "fresh": { "manage": 900, "other": 86400 },
         "actions": actions,
         "things": { "box": [], "book": ["box"], "page": ["book", "box"] },
         "roles": roles,
         "everyone": c.some(&["reader", "own:x"], 40),
         "people": people,
+        "programs": programs,
         "rules": rules
     })
+}
+
+fn given(c: &mut Chance, n: &mut usize) -> Vec<Value> {
+    let mut grants = vec![];
+    for _ in 0..c.below(4) {
+        *n += 1;
+        let mut g = json!({ "id": format!("g{n}"), "role": c.one(&ROLES) });
+        if c.now_and_then(25) {
+            g["until"] = json!(TIME + c.one(&[-1, 0, 1, 1000]));
+        }
+        if c.now_and_then(40) {
+            let kind = c.one(&["box", "book", "page"]);
+            g["on"] = json!({ "kind": kind, "id": c.one(&["1", "2"]) });
+        }
+        grants.push(g);
+    }
+    grants
 }
 
 /// A question about them, without its answer.
@@ -176,12 +187,20 @@ pub fn question(c: &mut Chance, about: &Value) -> Value {
     if !chain.is_empty() {
         q["thing"] = json!(chain);
     }
+    let program = c.now_and_then(20);
+    if program {
+        q = json!({ "program": c.one(&PROGRAMS), "action": action });
+        if !chain.is_empty() {
+            q["thing"] = json!(chain);
+        }
+    }
     match c.below(6) {
+        _ if program => {}
         0 => q["key"] = json!("all"),
         1 => q["key"] = json!(c.some(&ACTIONS, 70)),
         _ => {}
     }
-    if c.now_and_then(25) {
+    if !program && c.now_and_then(25) {
         q["chosen"] = json!(c.one(&ROLES));
     }
     let mut now = json!({

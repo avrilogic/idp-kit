@@ -8,16 +8,17 @@ mod chance;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
 
-use asked::{Case, File, Times, read};
+use asked::{Case, Times, read};
 use cedar_policy::{Authorizer, Context, Decision, Entities, EntityUid, PolicySet, Request};
 use chance::Chance;
 use idp_kit::rights::{
-    Bundle, Condition, Factor, Key, Level, Now, Proof, Rights, Thing, What, Who, Whom,
+    Bundle, Condition, Factor, Grant, Key, Level, Now, Programs, Proof, Rights, Thing, What, Who,
+    Whom,
 };
 use serde_json::{Value, json};
 
 /// The rights as policies. Roles become `permit`, everything else `forbid`.
-fn policies(r: &Rights) -> PolicySet {
+fn policies(r: &Rights, programs: &Programs) -> PolicySet {
     let mut p = String::new();
     let mut add = |text: std::fmt::Arguments<'_>| {
         p.write_fmt(text).unwrap();
@@ -32,7 +33,11 @@ fn policies(r: &Rights) -> PolicySet {
         let names = r.roles.get(role).into_iter().flatten();
         list(&mut names.filter(|a| r.actions.contains_key(*a)))
     };
-    for (sub, grants) in &r.people {
+    let people = r.people.iter().map(|(sub, given)| ("Person", sub, given));
+    let all = programs.all.iter();
+    let all = all.map(|(id, program)| ("Program", id, &program.given));
+    let all: Vec<(&str, &String, &Vec<Grant>)> = people.chain(all).collect();
+    for (kind, id, grants) in all {
         for g in grants {
             let mut when = vec!["true".to_owned()];
             when.extend(g.until.map(|end| format!("context.time < {end}")));
@@ -41,7 +46,7 @@ fn policies(r: &Rights) -> PolicySet {
                 Some(t) => format!("resource in Thing::{:?}", format!("{}:{}", t.kind, t.id)),
             };
             add(format_args!(
-                "permit(principal == Person::{sub:?}, action in [{}], {what}) when {{ {} }};",
+                "permit(principal == {kind}::{id:?}, action in [{}], {what}) when {{ {} }};",
                 of(&g.role),
                 when.join(" && ")
             ));
@@ -164,6 +169,7 @@ fn ways(things: &BTreeMap<String, Vec<String>>) -> HashSet<String> {
 fn cedar(
     rights: &Rights,
     set: &PolicySet,
+    program: Option<&str>,
     who: &Who<'_>,
     action: &str,
     thing: &[Thing],
@@ -181,7 +187,13 @@ fn cedar(
         true => json!([{ "type": "Let", "id": "in" }]),
         false => json!([]),
     };
-    let mut all = vec![entity("Person", who.sub, json!({}), let_in)];
+    // A program is nobody's key, but there is no person either, and what everyone
+    // has is not for it.
+    let (kind, id, let_in, alone) = match program {
+        Some(id) => ("Program", id, json!([]), true),
+        None => ("Person", who.sub, let_in, false),
+    };
+    let mut all = vec![entity(kind, id, json!({}), let_in)];
     let mut seen = BTreeSet::new();
     for (i, t) in thing.iter().enumerate() {
         let up = thing
@@ -202,8 +214,8 @@ fn cedar(
     let entities = Entities::from_json_value(Value::Array(all), None).unwrap();
 
     let mut context = json!({
-        "time": now.time, "heard": now.heard, "by_key": who.key.is_some(),
-        "key_all": who.key == Some(Key::All),
+        "time": now.time, "heard": now.heard, "by_key": alone || who.key.is_some(),
+        "key_all": alone || who.key == Some(Key::All),
         "key_actions": match who.key { Some(Key::Only(list)) => json!(list), _ => json!([]) },
     });
     if let Some(from) = now.from {
@@ -223,7 +235,7 @@ fn cedar(
     }
     let context = Context::from_json_value(context, None).unwrap();
     let request = Request::new(
-        uid("Person", who.sub),
+        uid(kind, id),
         uid("Action", action),
         uid("Thing", &resource),
         context,
@@ -237,22 +249,21 @@ fn cedar(
 }
 
 /// Asks both. Returns what was asked and answered differently.
-fn compare(rights: &Rights, cases: &[Case], times: Times) -> Vec<String> {
+fn compare(rights: &Rights, programs: &Programs, cases: &[Case], times: Times) -> Vec<String> {
     // What a choice means to the policies: that they have nothing else.
-    let mut sets = BTreeMap::from([(None, policies(rights))]);
+    let mut sets = BTreeMap::from([(None, policies(rights, programs))]);
     let mut different = vec![];
     for case in cases {
         let asked = asked::Asked::new(case, times);
         let keys: Vec<&str> = asked.keys.iter().map(String::as_str).collect();
         let who = asked.who(&keys);
-        let ours = rights
-            .check(&who, &case.action, &asked.thing, &asked.now)
-            .is_yes();
+        let ours = case.ask(rights, programs, times).0.is_yes();
         let set = sets.entry(case.chosen.as_deref()).or_insert_with(|| {
             let chosen = case.chosen.as_deref().unwrap_or_default();
-            policies(&asked::narrowed(rights, chosen))
+            policies(&asked::narrowed(rights, chosen), programs)
         });
-        if cedar(rights, set, &who, &case.action, &asked.thing, &asked.now) != ours {
+        let (program, action) = (case.program.as_deref(), &case.action);
+        if cedar(rights, set, program, &who, action, &asked.thing, &asked.now) != ours {
             different.push(format!("{}: we say {ours}, Cedar does not", case.says));
         }
     }
@@ -261,11 +272,9 @@ fn compare(rights: &Rights, cases: &[Case], times: Times) -> Vec<String> {
 
 #[test]
 fn the_cases() {
-    let File {
-        bundle, now, cases, ..
-    } = read("rights");
-    let rights = Bundle::read(bundle.get().as_bytes()).unwrap().rights;
-    let different = compare(&rights, &cases, now);
+    let file = read("rights");
+    let (rights, programs) = file.read();
+    let different = compare(&rights, &programs, &file.cases, file.now);
     assert!(different.is_empty(), "{different:#?}");
 }
 
@@ -283,7 +292,8 @@ fn ten_thousand_by_chance() {
     for seed in 1..=BUNDLES {
         let c = &mut Chance::new(seed);
         let bundle = chance::bundle(c);
-        let rights = Bundle::read(bundle.to_string().as_bytes()).unwrap().rights;
+        let read = Bundle::with_programs(bundle.to_string().as_bytes());
+        let (Bundle { rights, .. }, programs) = read.unwrap();
         let mut lines = vec![];
         let mut cases = vec![];
         for n in 1..=QUESTIONS {
@@ -291,7 +301,7 @@ fn ten_thousand_by_chance() {
             q["says"] = json!(format!("{seed}.{n}"));
             q["is"] = json!("");
             let case: Case = serde_json::from_value(q.clone()).unwrap();
-            let said = case.ask(&rights, NEVER).to_string();
+            let said = case.ask(&rights, &programs, NEVER).to_string();
             q["is"] = json!(said);
             let kind = said.split(':').take(2).collect::<Vec<_>>().join(":");
             let kind = if said.starts_with("yes") {
@@ -303,7 +313,7 @@ fn ten_thousand_by_chance() {
             lines.push(q.to_string());
             cases.push(case);
         }
-        different.extend(compare(&rights, &cases, NEVER));
+        different.extend(compare(&rights, &programs, &cases, NEVER));
         if seed > KEPT {
             continue;
         }

@@ -379,6 +379,51 @@ impl Idp {
         self.held.borrow().provider.clone()
     }
 
+    /// Proves to another program at the same idp who this one is, for the header
+    /// `Authorization`:
+    ///
+    /// ```no_run
+    /// # fn example(idp: &idp_kit::Idp) -> Result<(), idp_kit::Wrong> {
+    /// let proof = idp.proof_for("field-notes")?;
+    /// // request.header("Authorization", proof.reveal())
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// **Ask for a new one for each call,** also for one that is sent a second
+    /// time: it is good for a minute, for that program, once. Send it over https
+    /// only. What this program may do there is given at idp; idp is not asked now
+    /// and may be away.
+    ///
+    /// `program` is what the other one is called at idp. It belongs into the
+    /// settings, never take it from an answer: whoever may say it gets a proof that
+    /// is good elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// There is nothing to prove with: the program is not connected, or it has
+    /// found out that it is a copy. Or that cannot be the name of a program.
+    pub fn proof_for(&self, program: &str) -> Result<Secret, Wrong> {
+        let letter = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
+        if program.is_empty() || !program.bytes().all(letter) {
+            return Err(Wrong(format!(
+                "program {:?}: this is no id",
+                clean(program)
+            )));
+        }
+        let way = self.ways.borrow().clone();
+        let Some((way, Login::Key(key))) = way.as_ref().map(|way| (way, &way.login)) else {
+            let why = match self.state() {
+                State::Trouble(trouble) => trouble.reason,
+                _ => "there is no key that idp knows".into(),
+            };
+            return Err(Wrong(format!("not connected with idp: {why}")));
+        };
+        let audience = format!("{}/programs/{program}", way.issuer);
+        let signed = key.for_program(&way.id, &audience).map_err(Wrong)?;
+        Ok(format!("Bearer {signed}").into())
+    }
+
     /// Connects by a line that an administrator pasted, also anew, with a new
     /// key. An older connection goes on until the new one stands. Returns how the
     /// first try ended.

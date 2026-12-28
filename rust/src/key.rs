@@ -11,10 +11,17 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use rand::RngExt;
 use serde_json::{Value, json};
 
+use crate::web::clock;
 use crate::{Secret, Wrong};
 
 /// So long idp may take to read what is signed, in seconds. Clocks differ, too.
 const LENGTH: u64 = 120;
+
+/// What a program signs for another one says that it is this, so that nobody
+/// takes it for what it signs for idp, or the other way round.
+pub(crate) const FOR_PROGRAMS: &str = "idp-program+jwt";
+/// So long it is good, in seconds.
+pub(crate) const FOR_PROGRAMS_LENGTH: i64 = 60;
 
 pub(crate) fn random() -> String {
     URL_SAFE_NO_PAD.encode(rand::rng().random::<[u8; 32]>())
@@ -85,6 +92,22 @@ impl OwnKey {
             "jti": random(),
         });
         self.sign(&Header::new(Algorithm::ES256), &claims)
+    }
+
+    /// Says to another program who calls. It is good for one call.
+    pub fn for_program(&self, id: &str, audience: &str) -> Result<String, String> {
+        let mut header = Header::new(Algorithm::ES256);
+        header.typ = Some(FOR_PROGRAMS.into());
+        let made = clock();
+        let claims = json!({
+            "iss": id,
+            "sub": id,
+            "aud": audience,
+            "iat": made,
+            "exp": made + FOR_PROGRAMS_LENGTH,
+            "jti": random(),
+        });
+        self.sign(&header, &claims)
     }
 
     /// Says that whoever sends this request holds the key (RFC 9449, 4.2).

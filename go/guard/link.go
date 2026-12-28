@@ -39,6 +39,14 @@ type Store interface {
 	Save(ctx context.Context, text []byte) error
 }
 
+// The formats of the rights that this kit reads: with keys, and with programs. The
+// second is asked for only if the program takes others in: that is how idp knows
+// it.
+const (
+	withKeys     = 2
+	withPrograms = 3
+)
+
 type link struct {
 	*Guard
 	// way is the one that is used.
@@ -48,8 +56,11 @@ type link struct {
 	text []byte
 	kept int64
 	// whole: ask for the rights also if they are the same. Ours are of an idp
-	// that knew no keys, or of a kit, and idp counts keys in its versions.
+	// that knew no keys or programs, or of a kit, and idp counts them in its
+	// versions.
 	whole bool
+	// reads is the newest format that was asked for.
+	reads int64
 	// hurried is when somebody last did not want to wait for the next question.
 	hurried time.Time
 	// said is what was logged last about the manifest.
@@ -235,9 +246,16 @@ var errHurry = errors.New("somebody is in a hurry")
 // fetch asks for the rights. True: there were newer ones. False: ours are the
 // newest. If it may wait, it breaks off when somebody wants the round.
 func (l *link) fetch(ctx context.Context, most time.Duration, round *round) (news bool, err error) {
-	form := url.Values{"wait": {strconv.Itoa(int(most / time.Second))}, "mode": {string(l.mode)}, "reads": {"2"}}
+	reads := int64(withKeys)
+	if l.takesPrograms.Load() {
+		reads = withPrograms
+	}
+	if l.reads != reads {
+		l.reads, l.whole = reads, true
+	}
+	form := url.Values{"wait": {strconv.Itoa(int(most / time.Second))}, "mode": {string(l.mode)}, "reads": {strconv.FormatInt(reads, 10)}}
 	own, have := l.Bundle(), "none"
-	if own != nil && (own.Format != 1 || !l.whole) {
+	if own != nil && (own.Format >= reads || !l.whole) {
 		have = own.At.String()
 		form.Set("have", have)
 	}
@@ -248,11 +266,14 @@ func (l *link) fetch(ctx context.Context, most time.Duration, round *round) (new
 	used := l.takeUsed()
 	defer func() {
 		if err != nil {
-			l.use(used...)
+			l.use(used)
 		}
 	}()
-	if len(used) > 0 {
-		form.Set("used", strings.Join(used, " "))
+	if len(used.keys) > 0 {
+		form.Set("used", strings.Join(used.keys, " "))
+	}
+	if len(used.programs) > 0 {
+		form.Set("programs_used", strings.Join(used.programs, " "))
 	}
 	asking, cancel := context.WithCancel(ctx)
 	defer cancel()

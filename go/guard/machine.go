@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -83,9 +82,8 @@ func (r *KeyRefused) Status() int {
 // It asks idp, for five seconds at most, only if the key is not known here: it
 // may be a minute old. That happens once a second at most, for all together.
 func (g *Guard) Machine(ctx context.Context, authorization string) (*Machine, *KeyRefused) {
-	scheme, text, _ := strings.Cut(strings.TrimSpace(authorization), " ")
-	text = strings.TrimSpace(text)
-	if !strings.EqualFold(scheme, "Bearer") || !token.Claims(text) {
+	text := tokenOf(authorization)
+	if !token.Claims(text) {
 		return nil, nil
 	}
 	sort, id, ok := token.Read(text)
@@ -106,9 +104,18 @@ func (g *Guard) Machine(ctx context.Context, authorization string) (*Machine, *K
 		m, refused, _ = g.knows(id, hash)
 	}
 	if m != nil {
-		g.use(id)
+		g.use(used{keys: []string{id}})
 	}
 	return m, refused
+}
+
+// tokenOf is the text of a header that brings one. Empty: it does not.
+func tokenOf(authorization string) string {
+	scheme, text, _ := strings.Cut(strings.TrimSpace(authorization), " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(text)
 }
 
 // knows looks into the copy. With ask, a newer one may say something else.
@@ -166,6 +173,9 @@ func (r *round) isWanted() bool {
 	}
 }
 
+// want: somebody cannot wait for the end of the question before.
+func (r *round) want() { r.once.Do(func() { close(r.wanted) }) }
+
 func (r *round) answer(good bool) {
 	r.good = good
 	close(r.answered)
@@ -179,7 +189,7 @@ func (g *Guard) askNow(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, machineWaits)
 	defer cancel()
 	next := g.next.Load()
-	next.once.Do(func() { close(next.wanted) })
+	next.want()
 	select {
 	case <-next.answered:
 		return next.good
@@ -188,25 +198,28 @@ func (g *Guard) askNow(ctx context.Context) bool {
 	}
 }
 
-// use: idp is told that these are in use, with the next question.
-func (g *Guard) use(ids ...string) {
-	g.usedMu.Lock()
-	defer g.usedMu.Unlock()
-	if g.used == nil {
-		g.used = map[string]bool{}
-	}
-	for _, id := range ids {
-		g.used[id] = true
-	}
+// used is what was in use, by its ids, each once and in order.
+type used struct{ keys, programs []string }
+
+func together(a, b []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(a, b))))
 }
 
-func (g *Guard) takeUsed() []string {
+// use: idp is told that these are in use, with the next question.
+func (g *Guard) use(more used) {
 	g.usedMu.Lock()
 	defer g.usedMu.Unlock()
-	ids := slices.Sorted(maps.Keys(g.used))
-	ids = ids[:min(len(ids), usedAtOnce)]
-	for _, id := range ids {
-		delete(g.used, id)
+	g.used = used{together(g.used.keys, more.keys), together(g.used.programs, more.programs)}
+}
+
+func (g *Guard) takeUsed() used {
+	g.usedMu.Lock()
+	defer g.usedMu.Unlock()
+	some := func(all *[]string) []string {
+		most := min(len(*all), usedAtOnce)
+		some := (*all)[:most:most]
+		*all = (*all)[most:]
+		return some
 	}
-	return ids
+	return used{some(&g.used.keys), some(&g.used.programs)}
 }

@@ -1,8 +1,9 @@
 {
   "about": "Questions about the bundle below. time 1800000000 = 2027-01-15; heard and signed_in: seconds ago",
   "bundle": {
-    "format": 1,
+    "format": 3,
     "program": "field-notes",
+    "audience": "https://id.example.org/programs/field-notes",
     "epoch": 4,
     "version": 119,
     "manifest": 12,
@@ -82,6 +83,49 @@
           "role": "poet"
         }
       ]
+    },
+    "keys": {},
+    "programs": {
+      "digest": {
+        "name": "Digest",
+        "keys": [{"crv": "P-256", "kty": "EC", "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4", "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM"}],
+        "roles": [
+          {
+            "id": "g7",
+            "role": "reader"
+          }
+        ]
+      },
+      "attic": {
+        "name": "Attic",
+        "keys": [],
+        "roles": [
+          {
+            "id": "g8",
+            "role": "admin",
+            "until": 1814313600
+          }
+        ]
+      },
+      "scribe": {
+        "name": "Scribe",
+        "keys": [],
+        "roles": [
+          {
+            "id": "g9",
+            "role": "editor",
+            "on": {
+              "kind": "notebook",
+              "id": "42"
+            }
+          }
+        ]
+      },
+      "idle": {
+        "name": "Idle",
+        "keys": [],
+        "roles": []
+      }
     },
     "rules": [
       {
@@ -191,7 +235,24 @@
     {"says": "a role that has ended", "who": "bob", "chosen": "editor", "action": "page.edit", "thing": ["notebook:42"], "now": {"time": 1814313600}, "is": "no:missing"},
     {"says": "an own role can be chosen", "who": "finn", "chosen": "own:night_shift", "action": "everything.export", "now": {"with": "passkey"}, "is": "yes:g4"},
     {"says": "a key and a choice: both take away", "who": "ada", "key": "all", "chosen": "reader", "action": "page.edit", "thing": ["notebook:42"], "now": {"from": "192.168.1.4"}, "is": "no:other_role"},
-    {"says": "whoever is not let in has nothing to choose", "who": "eve", "chosen": "reader", "action": "notebook.read", "thing": ["notebook:42"], "is": "no:not_let_in"}
+    {"says": "whoever is not let in has nothing to choose", "who": "eve", "chosen": "reader", "action": "notebook.read", "thing": ["notebook:42"], "is": "no:not_let_in"},
+    {"says": "a program has the role that it was given", "program": "digest", "action": "notebook.read", "thing": ["notebook:42"], "now": {"from": "192.168.1.4"}, "is": "yes:g7"},
+    {"says": "and nothing else", "program": "digest", "action": "page.edit", "thing": ["notebook:42"], "now": {"from": "192.168.1.4"}, "is": "no:missing"},
+    {"says": "a role for everyone is for people", "program": "idle", "action": "notebook.read", "thing": ["notebook:42"], "now": {"from": "192.168.1.4"}, "is": "no:missing"},
+    {"says": "a program that was given nothing here", "program": "stranger", "action": "notebook.read", "thing": ["notebook:42"], "now": {"from": "192.168.1.4"}, "is": "no:not_let_in"},
+    {"says": "the name of a person is no program", "program": "ada", "action": "notebook.read", "thing": ["notebook:42"], "now": {"from": "192.168.1.4"}, "is": "no:not_let_in"},
+    {"says": "a rule about keys holds for programs, too", "program": "digest", "action": "notebook.read", "thing": ["notebook:42"], "is": "no:rule:r3"},
+    {"says": "what only people do is never done by a program", "program": "attic", "action": "people.manage", "now": {"from": "192.168.1.4"}, "is": "no:person_only"},
+    {"says": "nobody signs in for a program", "program": "attic", "action": "notebook.delete", "thing": ["notebook:42"], "now": {"from": "192.168.1.4", "signed_in": 1, "with": "passkey"}, "is": "no:proof"},
+    {"says": "nor with a second factor", "program": "attic", "action": "everything.export", "now": {"from": "192.168.1.4", "signed_in": 1, "with": "passkey"}, "is": "no:proof"},
+    {"says": "a program until the last second", "program": "attic", "action": "page.edit", "thing": ["notebook:42"], "now": {"from": "192.168.1.4", "time": 1814313599}, "is": "yes:g8"},
+    {"says": "and not one longer, either", "program": "attic", "action": "page.edit", "thing": ["notebook:42"], "now": {"from": "192.168.1.4", "time": 1814313600}, "is": "no:missing"},
+    {"says": "a program on one thing", "program": "scribe", "action": "page.edit", "thing": ["page:7", "notebook:42"], "now": {"from": "192.168.1.4"}, "is": "yes:g9"},
+    {"says": "and on no other", "program": "scribe", "action": "page.edit", "thing": ["page:8", "notebook:43"], "now": {"from": "192.168.1.4"}, "is": "no:missing"},
+    {"says": "a program and rights of the day before yesterday", "program": "digest", "action": "notebook.read", "thing": ["notebook:42"], "now": {"from": "192.168.1.4", "heard": 86401}, "is": "no:away"},
+    {"says": "a program and what manages, after a quarter of an hour", "program": "attic", "action": "people.manage", "now": {"from": "192.168.1.4", "heard": 901}, "is": "no:away"},
+    {"says": "a program asks for what is not there", "program": "digest", "action": "page.print", "now": {"from": "192.168.1.4"}, "is": "no:unknown"},
+    {"says": "the name of a program is nobody", "who": "digest", "action": "notebook.read", "thing": ["notebook:42"], "now": {"from": "192.168.1.4"}, "is": "no:not_let_in"}
   ],
   "choices": [
     {"says": "their own, and what lies in it, the widest first", "who": "ada", "are": ["admin", "editor", "own:night_shift", "reader"]},

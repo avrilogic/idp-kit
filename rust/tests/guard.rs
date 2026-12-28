@@ -14,6 +14,9 @@ use idp_kit::testing::{MachineKey, Switches, TestProvider};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[path = "guard/programs.rs"]
+mod programs;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -112,6 +115,27 @@ struct Circumstances {
     from: Option<std::net::IpAddr>,
     signed_in: Option<i64>,
     with: Option<String>,
+}
+
+impl Circumstances {
+    fn read(&self) -> Now {
+        Now {
+            from: self.from,
+            signed_in: self.signed_in,
+            with: self.with.as_deref().map(|with| match with {
+                "password" => Factor::Password,
+                "second_factor" => Factor::SecondFactor,
+                "passkey" => Factor::Passkey,
+                other => panic!("{other}"),
+            }),
+            ..Now::default()
+        }
+    }
+}
+
+fn things(all: &[String]) -> Vec<Thing> {
+    let all = all.iter().map(|t| t.split_once(':').unwrap());
+    all.map(|(kind, id)| Thing::new(kind, id)).collect()
 }
 
 #[derive(Deserialize)]
@@ -335,19 +359,7 @@ async fn questions() {
             assert_eq!(names, *choices, "{}", q.says);
             assert!(roles.iter().all(|r| !r.title.is_empty()), "{}", q.says);
         }
-        let thing = q.thing.iter().map(|t| t.split_once(':').unwrap());
-        let thing: Vec<Thing> = thing.map(|(kind, id)| Thing::new(kind, id)).collect();
-        let now = Now {
-            from: q.now.from,
-            signed_in: q.now.signed_in,
-            with: q.now.with.as_deref().map(|with| match with {
-                "password" => Factor::Password,
-                "second_factor" => Factor::SecondFactor,
-                "passkey" => Factor::Passkey,
-                other => panic!("{other}"),
-            }),
-            ..Now::default()
-        };
+        let (thing, now) = (things(&q.thing), q.now.read());
         // Twice, and it is logged once.
         let _ = guard.check(&account, &q.action, &thing, &now);
         let decision = guard.check(&account, &q.action, &thing, &now);

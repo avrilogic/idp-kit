@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use idp_kit::guard::{Account, Guard, Mode, Now, Store, StoreError};
+use idp_kit::guard::{Account, Caller, Guard, Mode, Now, Store, StoreError};
 use idp_kit::testing::{CLIENT_ID, CODE, PASSWORD, Switches, TestProvider};
 use idp_kit::{
     About, Accounts, Change, Changed, Connection, Idp, KeyStore, Kind, Log, State, Trouble, Typed,
@@ -410,6 +410,7 @@ async fn a_copy_is_not_the_original() {
     let guard = Guard::with(&idp, MANIFEST, Mode::Idp, quiet(), Memory::default());
     let _guard = guard.await.unwrap();
     assert!(idp.provider().is_none(), "not even at first");
+    assert!(idp.proof_for("field-notes").is_err(), "nor does it sign");
     let state = until(&idp, |s| matches!(s, State::Trouble(_))).await;
     let State::Trouble(trouble) = state else {
         unreachable!()
@@ -418,6 +419,8 @@ async fn a_copy_is_not_the_original() {
                   this one is a copy, or it has moved";
     assert_eq!((trouble.why, &*trouble.reason), (Why::Elsewhere, reason));
     assert!(idp.provider().is_none());
+    let refused = idp.proof_for("field-notes").unwrap_err().to_string();
+    assert_eq!(refused, format!("not connected with idp: {reason}"));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(there.asked("/permissions/manifest"), 0);
 
@@ -425,6 +428,80 @@ async fn a_copy_is_not_the_original() {
     there.move_program(&[&elsewhere.redirect]);
     let idp = Idp::open(None, elsewhere, copy, quiet()).await.unwrap();
     connected(&idp).await;
+}
+
+/// It says to another program who it is, and idp is not asked for it.
+#[tokio::test]
+async fn a_proof_for_another_program() {
+    let there = TestProvider::start().await;
+    let store = Memory::default();
+    let idp = open(None, &store).await;
+    let refused = |idp: &Idp, id: &str| idp.proof_for(id).unwrap_err().to_string();
+    let why = "not connected with idp: there is no key that idp knows";
+    assert_eq!(refused(&idp, CLIENT_ID), why);
+    idp.connect(&there.line()).await.unwrap();
+    for id in ["", "field notes", "a/b", "https://evil.example"] {
+        assert!(refused(&idp, id).ends_with(": this is no id"), "{id}");
+    }
+
+    // The other side is the same kit. idp says what the key of this one is.
+    let key = there.registration().unwrap()["jwks"]["keys"][0].clone();
+    let known = serde_json::json!({ CLIENT_ID: {
+        "name": "Digest", "keys": [key], "roles": [{ "id": "g1", "role": "editor" }]
+    } });
+    there.set(Switches {
+        rights: Map::from_iter([("programs".into(), known)]),
+        ..Switches::default()
+    });
+    let guard = Guard::with(&idp, MANIFEST, Mode::Idp, quiet(), Memory::default());
+    let guard = guard.await.unwrap().takes_programs();
+    let good = idp.proof_for(CLIENT_ID).unwrap();
+    assert!(!format!("{good:?}").contains(good.reveal()));
+    let Caller::Program(digest) = guard.caller(Some(good.reveal())).await.unwrap() else {
+        panic!("it is nobody")
+    };
+    let may = guard.check_program(&digest, "page.edit", &[], &Now::default());
+    assert!(may.is_yes() && digest.by() == "Digest (program)");
+
+    // idp is away, and each call has a proof of its own.
+    there.set(Switches {
+        down: true,
+        ..Switches::default()
+    });
+    let next = idp.proof_for(CLIENT_ID).unwrap();
+    assert_ne!(next.reveal(), good.reveal());
+    assert!(guard.caller(Some(next.reveal())).await.is_ok());
+    let other = idp.proof_for("wiki").unwrap();
+    let e = guard.caller(Some(other.reveal())).await.unwrap_err();
+    assert!(
+        e.reason.ends_with("/programs/wiki, not for this program"),
+        "{e}"
+    );
+
+    // idp does not take it for what the program signs for idp.
+    there.set(Switches::default());
+    let good = idp.proof_for(CLIENT_ID).unwrap();
+    let assertion = good.reveal().trim_start_matches("Bearer ").to_owned();
+    let form = [
+        ("client_id", CLIENT_ID),
+        (
+            "client_assertion_type",
+            "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+        ),
+        ("client_assertion", &assertion),
+    ];
+    let asked = reqwest::Client::new().post(format!("{}/token", there.address()));
+    let asked = asked.header("content-type", "application/x-www-form-urlencoded");
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(form)
+        .finish();
+    assert_eq!(asked.body(body).send().await.unwrap().status(), 401);
+
+    // idp knows it no more, and so nobody is told that it does.
+    there.forget();
+    let _ = idp.provider().unwrap().begin(Wish::SignIn).await;
+    until(&idp, |s| matches!(s, State::Trouble(_))).await;
+    assert!(refused(&idp, CLIENT_ID).starts_with("not connected with idp: "));
 }
 
 /// Stands in front of the provider and ends TLS, like idp at its internal

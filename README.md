@@ -7,7 +7,8 @@ With idp a program connects itself **by one line**, without a secret that anybod
 says **what somebody may do** in the program: by roles that are given at idp ([how](docu/use.md#what-somebody-may-do)). Whoever signs out there is **out here, too**, and a
 sign-in counts only if idp confirms it ([how](docu/use.md#confirmed-a-second-leg-and-out-means-out)). And accounts can move to idp and back, with their password typed
 in the program as before ([how](docu/use.md#accounts-that-idp-keeps)). Agents and scripts come with keys that people make at idp, and a program with MCP is connected there
-([how](docu/use.md#keys-of-agents-and-scripts)).
+([how](docu/use.md#keys-of-agents-and-scripts)). And one program can call another, with roles of its own and no password between them
+([how](docu/use.md#another-program-that-comes-for-itself)).
 
 For signing in, the kit is the protocol and nothing else: it finds the provider, says where to send the browser and, when it is back, who came.
 Accounts, sessions, cookies, pages and the database are the service's.

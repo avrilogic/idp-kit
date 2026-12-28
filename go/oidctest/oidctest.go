@@ -12,8 +12,9 @@
 // connect itself with it: [Provider.Line]. It tells of sessions and accounts:
 // [Provider.Watch], [Provider.EndSession], [Provider.CloseAccount]. And it takes a
 // [Password] that was typed in the program, and says yes to every move. It makes
-// keys for agents and scripts: [Provider.MakeKey], [Provider.Connect]. And it lets
-// hours pass: [Provider.Later].
+// keys for agents and scripts: [Provider.MakeKey], [Provider.Connect]. Other
+// programs come for themselves: [Provider.GiveProgram], [Provider.Proof]. And it
+// lets hours pass: [Provider.Later].
 package oidctest
 
 import (
@@ -142,6 +143,7 @@ type Provider struct {
 	pushed   map[string]url.Values
 	password string
 	machines machines
+	programs programs
 	later    time.Duration
 	// issuer and at are what it calls itself, if something stands in front of it.
 	issuer, at string
@@ -149,7 +151,7 @@ type Provider struct {
 
 // New starts it on a free port; Close stops it.
 func New() *Provider {
-	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}, given: newGiven(), program: newProgram(), watched: newWatched(), pushed: map[string]url.Values{}, password: Password, machines: newMachines()}
+	p := &Provider{key: newKey(), counter: 1, codes: map[string]url.Values{}, asked: map[string]int{}, given: newGiven(), program: newProgram(), watched: newWatched(), pushed: map[string]url.Values{}, password: Password, machines: newMachines(), programs: programs{all: map[string]*other{}}}
 	mux := http.NewServeMux()
 	for path, h := range map[string]http.HandlerFunc{
 		"GET " + discovery: p.describe, "GET /keys": p.keys, "GET /authorize": p.authorize, "POST /token": p.token,

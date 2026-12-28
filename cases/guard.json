@@ -200,7 +200,7 @@
     {"says": "a field that is not known", "switches": {"rights": {"news": 1}}, "log": "no news about rights: rights that this kit cannot read: ", "taken": false},
     {"says": "a condition that is not known", "switches": {"rights": {"rules": [{"id": "r1", "who": "everybody", "what": {"level": "manage"}, "unless": [{"weather": "sunny"}]}]}}, "log": "no news about rights: rights that this kit cannot read: ", "taken": false},
     {"says": "something is missing", "switches": {"rights": {"fresh": null}}, "log": "no news about rights: rights that this kit cannot read: ", "taken": false},
-    {"says": "a newer format", "switches": {"rights": {"format": 3}}, "log": "no news about rights: rights that this kit cannot read: format 3 is not known", "taken": false},
+    {"says": "a newer format", "switches": {"rights": {"format": 4}}, "log": "no news about rights: rights that this kit cannot read: format 4 is not known", "taken": false},
     {"says": "another program's", "switches": {"rights": {"program": "other"}}, "log": "no news about rights: rights for another program, \"other\"", "taken": false},
     {"says": "words", "switches": {"rights_says": {"status": 200, "body": "sorry"}}, "log": "no news about rights: rights that this kit cannot read: ", "taken": false},
     {"says": "nothing but errors", "switches": {"down": true}, "log": "no news about rights: idp says 502", "taken": false},

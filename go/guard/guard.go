@@ -16,8 +16,9 @@
 //		http.Error(w, refusal.String(), http.StatusForbidden) // This needs “Write pages”. Ada can help.
 //	}
 //
-// It never waits for idp when it is asked; only [Guard.Machine] does, for a key
-// that is not known here. Every error is a no.
+// It never waits for idp when it is asked; only [Guard.Machine] and
+// [Guard.Caller] do, for a key or a program that is not known here. Every error
+// is a no.
 package guard
 
 import (
@@ -138,9 +139,14 @@ type Guard struct {
 
 	// next is the question for all who bring a key that is not known here.
 	next atomic.Pointer[round]
-	// used holds the keys that idp has not been told about yet.
+	// used holds what idp has not been told about yet.
 	usedMu sync.Mutex
-	used   map[string]bool
+	used   used
+
+	// takesPrograms: others may come for themselves.
+	takesPrograms atomic.Bool
+	// seen is what they brought already.
+	seen seen
 }
 
 // clocks: two looks at the same one. A little back is the clock being set right.
@@ -318,8 +324,12 @@ func (g *Guard) Check(who Account, action string, thing []rights.Thing, now righ
 		d = g.own(a)
 		g.compare(d, g.idp(a))
 	}
+	return g.sayMistakes(d)
+}
+
+func (g *Guard) sayMistakes(d Decision) Decision {
 	if d.Answer.No == rights.NoSuchAction || d.Answer.No == rights.Mistake {
-		g.onceADay("", action, "asked for what the manifest does not say: "+d.ForLog())
+		g.onceADay("", d.action, "asked for what the manifest does not say: "+d.ForLog())
 	}
 	return d
 }
@@ -424,6 +434,8 @@ type Decision struct {
 	// scope is what an app asks for to do this. Empty: nothing that it could.
 	scope   string
 	machine bool
+	// program: then person is its id.
+	program bool
 	help    []string
 	at      *rights.At
 }
@@ -468,7 +480,11 @@ func (d Decision) ForPerson() *Refusal {
 // ForLog is everything, in one line for the program's log. Log where something
 // is refused, not where a page asks what to show.
 func (d Decision) ForLog() string {
-	text := "person=" + web.Clean(d.person) + " action=" + web.Clean(d.action)
+	who := "person="
+	if d.program {
+		who = "program="
+	}
+	text := who + web.Clean(d.person) + " action=" + web.Clean(d.action)
 	if d.thing != "" {
 		text += " thing=" + web.Clean(d.thing)
 	}
@@ -512,7 +528,7 @@ const (
 	Refused Code = "refused"
 	// Away: idp was not heard for too long.
 	Away Code = "away"
-	// InPerson: not by a key or an agent.
+	// InPerson: not by a key, an agent or a program.
 	InPerson Code = "in_person"
 	// Key: it was not made for it.
 	Key Code = "key"

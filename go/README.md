@@ -62,6 +62,19 @@ if refused != nil {
 account := guard.Account{ID: "7", Machine: machine} // the account of machine.Sub
 ```
 
+Other programs come for themselves, with roles of their own ([how](../docu/use.md#another-program-that-comes-for-itself)). Here one is called, there one calls:
+
+```go
+g.TakesPrograms()
+caller, refused := g.Caller(ctx, r.Header.Get("Authorization")) // in place of Machine, with caller.Machine
+if caller.Program != nil {
+	answer := g.CheckProgram(caller.Program, "page.read", nil, rights.Now{}) // whose pages, the program says itself
+}
+
+proof, err := idp.ProofFor("field-notes") // a new one for each call
+request.Header.Set("Authorization", string(proof))
+```
+
 Signed in means signed in at idp ([how](../docu/use.md#confirmed-a-second-leg-and-out-means-out)): `watch.With(ctx, idp, watch.Program{}, store, log)`, then `w.Confirm(ctx, trip, person)` in the callback and `w.Session(ctx, person.Session)` at each request.
 
 For accounts that idp keeps ([how](../docu/use.md#accounts-that-idp-keeps)), the program's own page can take the password, `provider.SignInHere(ctx, idpkit.Typing{…})`, and change it, `provider.ChangePassword(ctx, idpkit.Change{…})`. `idpkit.ToMove(…)` and `idpkit.ToSeparate(subject)` are wishes for `Begin`.

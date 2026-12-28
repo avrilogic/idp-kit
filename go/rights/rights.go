@@ -84,7 +84,7 @@ type Action struct {
 	On []string
 	// Proof is what it asks for besides the right: Nothing, Again or WithSecondFactor.
 	Proof Need
-	// PersonOnly: never by a key or an agent.
+	// PersonOnly: never by a key, an agent or a program.
 	PersonOnly bool
 }
 
@@ -107,7 +107,8 @@ type Grant struct {
 // Rule takes away: whom it concerns may not do this, unless one condition is met.
 type Rule struct {
 	ID string
-	// Everybody, or Keys (and agents, not their owners in person), or People.
+	// Everybody; or Keys: what has no person in front of it, so agents and programs
+	// that ask for themselves as well, and not the owners in person; or People.
 	Everybody, Keys bool
 	People          map[string]bool
 	// Everything, or From a level on, or these Actions.
@@ -187,7 +188,7 @@ const (
 	Mistake Reason = "mistake"
 	// NotLetIn: they may not use the program.
 	NotLetIn Reason = "not_let_in"
-	// PersonOnly: only in person, never by a key.
+	// PersonOnly: only in person, never by a key or a program.
 	PersonOnly Reason = "person_only"
 	// NotInKey: the key was not made for it.
 	NotInKey Reason = "key"
@@ -198,7 +199,7 @@ const (
 	OtherRole Reason = "other_role"
 	// ByRule: a rule, and signing in again would not help.
 	ByRule Reason = "rule"
-	// NoProof: it asks for a proof that a key cannot give.
+	// NoProof: it asks for a proof that neither a key nor a program can give.
 	NoProof Reason = "proof"
 )
 
@@ -237,11 +238,61 @@ const (
 	clocks = 60
 )
 
+// asks is whoever asks, as far as the answer depends on it.
+type asks struct {
+	Who
+	// program: it asks for itself. Then Sub, Key and Chosen say nothing.
+	program bool
+	// given is what they were given, and in whether they may use the program.
+	given []Grant
+	in    bool
+}
+
+// inPerson: nobody else can sign in, once more or at all.
+func (a asks) inPerson() bool { return !a.program && a.Key == nil }
+
+func (r *Rights) somebody(who Who) asks {
+	given, in := r.People[who.Sub]
+	return asks{Who: who, given: given, in: in}
+}
+
+// AsProgram asks for another program, that comes for itself and not in place of a
+// person. It has what it was given by name and nothing else, also not what
+// everyone has.
+type AsProgram struct {
+	rights *Rights
+	asks   asks
+}
+
+// ForProgram is for the questions of another one. Nil: it was given nothing here,
+// and so it is not let in.
+func (r *Rights) ForProgram(known *Known) AsProgram {
+	p := AsProgram{rights: r, asks: asks{program: true}}
+	if known != nil {
+		p.asks.given, p.asks.in = known.Given, true
+	}
+	return p
+}
+
+// Check answers: may it do this, to this thing, now? As [Rights.Check].
+func (p AsProgram) Check(action string, thing []Thing, now Now) Answer {
+	return p.rights.check(p.asks, action, thing, now)
+}
+
+// Which answers: for which things may it do this now? As [Rights.Which].
+func (p AsProgram) Which(action string, now Now) (all bool, these []Thing, answer Answer) {
+	return p.rights.which(p.asks, action, now)
+}
+
 // Check answers: may they do this, to this thing, now?
 //
 // thing is what it is done to, and then what that lies in, nearest first; none:
 // the whole program.
 func (r *Rights) Check(who Who, action string, thing []Thing, now Now) Answer {
+	return r.check(r.somebody(who), action, thing, now)
+}
+
+func (r *Rights) check(who asks, action string, thing []Thing, now Now) Answer {
 	if no := r.before(action, now); no != "" {
 		return Answer{No: no}
 	}
@@ -253,7 +304,7 @@ func (r *Rights) Check(who Who, action string, thing []Thing, now Now) Answer {
 	}
 	by, found := r.has(who, action, thing, now.Time)
 	if !found {
-		return Answer{No: r.lacks(who, func(all Who) bool {
+		return Answer{No: r.lacks(who, func(all asks) bool {
 			_, has := r.has(all, action, thing, now.Time)
 			return has
 		})}
@@ -268,6 +319,10 @@ func (r *Rights) Check(who Who, action string, thing []Thing, now Now) Answer {
 // thing is allowed if it, or one that it lies in, is among them. If all is
 // true, every thing is. The answer says why nothing is, and is a yes otherwise.
 func (r *Rights) Which(who Who, action string, now Now) (all bool, these []Thing, answer Answer) {
+	return r.which(r.somebody(who), action, now)
+}
+
+func (r *Rights) which(who asks, action string, now Now) (all bool, these []Thing, answer Answer) {
 	if no := r.before(action, now); no != "" {
 		return false, nil, Answer{No: no}
 	}
@@ -284,7 +339,7 @@ func (r *Rights) Which(who Who, action string, now Now) (all bool, these []Thing
 		return true
 	})
 	if !all && len(these) == 0 {
-		return false, nil, Answer{No: r.lacks(who, func(all Who) (has bool) {
+		return false, nil, Answer{No: r.lacks(who, func(all asks) (has bool) {
 			r.grants(all, action, now.Time, func(_ string, on *Thing) bool {
 				has = on == nil || !whole
 				return !has
@@ -306,8 +361,8 @@ func (r *Rights) Which(who Who, action string, now Now) (all bool, these []Thing
 func (r *Rights) Who(action string, thing []Thing, time int64) []string {
 	var may []string
 	for sub := range r.People {
-		who := Who{Sub: sub}
-		answer := r.Check(who, action, thing, Now{Time: time})
+		who := r.somebody(Who{Sub: sub})
+		answer := r.check(who, action, thing, Now{Time: time})
 		open := answer.Yes || answer.Needs != Nothing
 		if answer.No == ByRule {
 			open = !slices.ContainsFunc(r.Rules, func(rule Rule) bool {
@@ -368,7 +423,7 @@ func (r *Rights) liesIn(role, other string) bool {
 }
 
 // has says by what somebody has this action for this thing.
-func (r *Rights) has(who Who, action string, thing []Thing, time int64) (by string, found bool) {
+func (r *Rights) has(who asks, action string, thing []Thing, time int64) (by string, found bool) {
 	r.grants(who, action, time, func(id string, on *Thing) bool {
 		if on == nil || slices.Contains(thing, *on) {
 			by, found = id, true
@@ -379,7 +434,7 @@ func (r *Rights) has(who Who, action string, thing []Thing, time int64) (by stri
 }
 
 // lacks says why somebody does not have it: maybe only for what they chose.
-func (r *Rights) lacks(who Who, has func(Who) bool) Reason {
+func (r *Rights) lacks(who asks, has func(asks) bool) Reason {
 	if who.Chosen == "" {
 		return Missing
 	}
@@ -408,17 +463,14 @@ func (r *Rights) before(action string, now Now) Reason {
 }
 
 // person has to be in order before anybody looks for a role.
-func (r *Rights) person(who Who, action string) Reason {
-	if _, in := r.People[who.Sub]; !in {
+func (r *Rights) person(who asks, action string) Reason {
+	if !who.in {
 		return NotLetIn
 	}
-	if who.Key == nil {
-		return ""
-	}
-	if r.Actions[action].PersonOnly {
+	if r.Actions[action].PersonOnly && !who.inPerson() {
 		return PersonOnly
 	}
-	if !who.Key.All && !slices.Contains(who.Key.Actions, action) {
+	if who.Key != nil && !who.Key.All && !slices.Contains(who.Key.Actions, action) {
 		return NotInKey
 	}
 	return ""
@@ -426,9 +478,8 @@ func (r *Rights) person(who Who, action string) Reason {
 
 // grants tells everything that gives somebody this action, and for which thing,
 // until tell returns false. What was given to them comes first.
-func (r *Rights) grants(who Who, action string, time int64, tell func(id string, on *Thing) bool) {
-	given, in := r.People[who.Sub]
-	if !in {
+func (r *Rights) grants(who asks, action string, time int64, tell func(id string, on *Thing) bool) {
+	if !who.in {
 		// Whoever is not let in has not even what everyone has.
 		return
 	}
@@ -439,10 +490,13 @@ func (r *Rights) grants(who Who, action string, time int64, tell func(id string,
 		}
 		return r.Roles[who.Chosen][action] && r.liesIn(who.Chosen, role)
 	}
-	for _, g := range given {
+	for _, g := range who.given {
 		if g.holds(time) && gives(g.Role) && !tell(g.ID, g.On) {
 			return
 		}
+	}
+	if who.program {
+		return // it is not everyone
 	}
 	for _, role := range r.Everyone {
 		if r.Roles[role][action] && !tell(role, nil) {
@@ -455,10 +509,11 @@ func (g Grant) holds(time int64) bool { return g.Until == nil || time < *g.Until
 
 // after is what can still stand in the way of somebody who has the role. The
 // empty answer: nothing.
-func (r *Rights) after(who Who, action string, now Now) Answer {
-	key := who.Key != nil
-	if key {
-		// Whatever the program says about the owner, a key proves nothing.
+func (r *Rights) after(who asks, action string, now Now) Answer {
+	alone := !who.inPerson()
+	if alone {
+		// Whatever is said about an owner, a key proves nothing, and a program has
+		// nobody who could.
 		now.SignedIn, now.With = nil, Unknown
 	}
 	var needs, no Answer
@@ -478,7 +533,7 @@ func (r *Rights) after(who Who, action string, now Now) Answer {
 				easiest = n
 			}
 		}
-		if easiest != Nothing && !key {
+		if easiest != Nothing && !alone {
 			need(easiest, rule.ID)
 		} else if no == (Answer{}) {
 			no = Answer{No: ByRule, Rule: rule.ID}
@@ -489,7 +544,7 @@ func (r *Rights) after(who Who, action string, now Now) Answer {
 	}
 	if proof := r.Actions[action].Proof; proof != Nothing {
 		met := proof.Met(now)
-		if !met && key {
+		if !met && alone {
 			return Answer{No: NoProof}
 		}
 		if !met {
@@ -499,8 +554,9 @@ func (r *Rights) after(who Who, action string, now Now) Answer {
 	return needs
 }
 
-func (r *Rights) concerns(rule Rule, who Who, action string) bool {
-	if !rule.Everybody && !rule.People[who.Sub] && !(rule.Keys && who.Key != nil) {
+func (r *Rights) concerns(rule Rule, who asks, action string) bool {
+	named := !who.program && rule.People[who.Sub]
+	if !rule.Everybody && !named && !(rule.Keys && !who.inPerson()) {
 		return false
 	}
 	if rule.Everything || rule.Actions[action] {

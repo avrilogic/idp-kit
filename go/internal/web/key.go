@@ -18,6 +18,14 @@ import (
 // differ, too.
 const length = 120
 
+// What a program signs for another one says that it is this, so that nobody takes
+// it for what it signs for idp, or the other way round.
+const (
+	ForPrograms = "idp-program+jwt"
+	// ForProgramsLength: so long it is good, in seconds.
+	ForProgramsLength = 60
+)
+
 // Random is a text that nobody guesses.
 func Random() string {
 	b := make([]byte, 32)
@@ -92,6 +100,14 @@ func (k *Key) Assertion(id, issuer string) (string, error) {
 	now := time.Now().Unix()
 	return k.sign((&jose.SignerOptions{}).WithType("JWT"), map[string]any{
 		"iss": id, "sub": id, "aud": issuer, "iat": now, "exp": now + length, "jti": Random(),
+	})
+}
+
+// ForProgram says to another program who calls. It is good for one call.
+func (k *Key) ForProgram(id, audience string) (string, error) {
+	now := time.Now().Unix()
+	return k.sign((&jose.SignerOptions{}).WithType(ForPrograms), map[string]any{
+		"iss": id, "sub": id, "aud": audience, "iat": now, "exp": now + ForProgramsLength, "jti": Random(),
 	})
 }
 

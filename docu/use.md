@@ -468,6 +468,59 @@ An app that brings no key finds idp by itself, and its owner connects it there. 
 
 The program does not see whether somebody made a key by hand or connected an app, and need not know.
 
+## Another program that comes for itself
+
+Needs idp (from the version that gives bundles in format 3) and [the guard](#what-somebody-may-do) in the mode `idp` or `compare` on the side that is called; on the side that calls,
+a [connection by one line](#connecting-with-idp-by-one-line). A program that has something to do in another one, with nobody in front of it, gets roles there at idp, like a person. It proves who it is
+with the key that it has anyway: nobody makes a password or a key for it, and nobody has to renew one.
+
+```mermaid
+sequenceDiagram
+    participant D as Digest
+    participant N as Field Notes
+    participant I as idp
+    I-->>N: who may come, with which key and which roles (in the bundle)
+    D->>D: proof_for("field-notes"), signed with its own key
+    D->>N: GET /api/pages, Authorization: Bearer …
+    N->>N: guard.caller: signed by Digest, for me, now, not used yet?
+    N->>N: guard.check_program: may Digest do this?
+    N-->>D: 200, or 401, 403, 503
+    N-->>I: Digest was here (with the next question)
+```
+
+### The one that calls
+
+`idp.proof_for("field-notes")` / `idp.ProofFor` returns the value of `Authorization`, whole.
+
+- **A new one for each call**, also for one that is sent a second time: it is good once, for a minute, for this one program.
+- Send it over https only, and do not follow a redirect to another host with it.
+- The id of the other program belongs into the settings. Never take it out of an answer: whoever may say it gets a proof that is good elsewhere.
+- idp is not asked for it and may be away. An error means that this program is not connected, or has found out that it is a copy.
+- 401: the other one does not know this program, or not with this key: it has no role there (any more). 403: it lacks a role for this. Both are for people to mend, at idp. 503: try again later.
+
+### The one that is called
+
+1. `guard.takes_programs()` / `g.TakesPrograms()` after the start. Only then does idp offer this program for the roles of others.
+2. **First of all**, before any session is looked for: `guard.caller(header)` / `g.Caller(ctx, header)`, in place of `machine`. It is one of four:
+   - *nobody*: go on as always, with the session or with a key of the program's own;
+   - *a machine*: go on as with [keys](#keys-of-agents-and-scripts);
+   - *a program*: go on here;
+   - *refused*: answer `refused.status()`, and do not try the session. The reason goes to the log.
+3. `check_program(program, action, thing, now)` / `CheckProgram` in place of `check`. `now` needs only the address it comes from. A no is a 403 with the words of `for_person`.
+4. **The program itself says which data another one reaches.** A person has an account, with a team, a customer or notes of their own; another program has none, and idp knows nothing of the data.
+   So `check_program` says that Digest may read pages, and not whose. In a program with several customers, an administrator has to say on a page which of them Digest reaches (`guard.programs()` /
+   `g.Programs()` names those that have a role), and until somebody has said it, it reaches **none**. A query that filters by the account of who asks must not become one without a filter.
+5. No cookie, no session, and no account that is made up for it.
+6. **Who did it:** `program.by()` is *Digest (program)*. Keep `program.id` beside it. The guard's own line begins with `program=<id>` instead of `person=`.
+
+- It has what it was given by name, and not what everyone has. Rules that count for everybody or for keys count for it too, networks included.
+- What only a person can do, and what needs a proof, it never can: `in_person`.
+- A new role, and a program that was connected anew, count at once: if the guard does not know it, it asks idp, as for a key.
+- idp may be away: programs go on like the rights, for 24 hours, and what manages for 15 minutes.
+- With `compare`, idp decides about programs all the same: the program has no roles of its own for them. With `own` none gets in.
+- With several processes that share the work, each remembers only the proofs that it has seen itself. Who reads one on its way could use it a second time at another one, within its minute: so https, also inside.
+- The clocks of the two may differ by a minute. More than that is refused, and the reason says so.
+
 ## Tests
 
 Both packages bring a provider for tests, a real server that misbehaves on request: `oidctest` in Go, the feature `testing` in Rust.
@@ -489,5 +542,8 @@ with `idp_purpose` leaves the purpose out or sends a wrong one, and `answer` wit
 
 It makes keys for agents and scripts: `make_key` returns the text of one, `connect` what an app gets, `new_secret` gives another text and keeps the one before for a while, `end_key` ends it at once.
 `used()` are those that the program has told of. The switch `format_1` is an idp that knows no keys yet.
+
+Other programs come for themselves: `give_program("digest", ["reader"])` / `GiveProgram`, and `proof("digest")` / `Proof` is what this one sends as `Authorization`, for one call. `connect_program_anew` gives it
+another key, `take_program` takes its roles, and `programs_used()` are those that the program has told of.
 
 **Time:** `later(…)` / `Later` lets hours pass for every guard and every watch that asks it. To test 20 minutes or 25 hours without idp: the switch `silent`, then `later`.

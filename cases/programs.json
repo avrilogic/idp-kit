@@ -1,0 +1,124 @@
+{
+  "about": "Another program that comes for itself, with a proof that it signed. Manifest and bundle are those of guard.json, with this in it: format 3. The key is the example of RFC 7517 and belongs to nobody.",
+  "key": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+    "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+    "d": "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE"
+  },
+  "audience": "https://id.example.org/programs/service",
+  "programs": {
+    "digest": {
+      "name": "Digest",
+      "keys": [
+        {
+          "crv": "P-256",
+          "kty": "EC",
+          "x": "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY",
+          "y": "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
+        },
+        {
+          "crv": "P-256",
+          "kty": "EC",
+          "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+          "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM"
+        }
+      ],
+      "roles": [{"id": "g7", "role": "reader"}]
+    },
+    "attic": {
+      "name": "Attic",
+      "keys": [
+        {
+          "crv": "P-256",
+          "kty": "EC",
+          "x": "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY",
+          "y": "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
+        }
+      ],
+      "roles": [{"id": "g8", "role": "admin"}]
+    },
+    "scribe": {
+      "name": "Scribe\nof the house",
+      "keys": [],
+      "roles": [{"id": "g9", "role": "editor", "on": {"kind": "notebook", "id": "42"}}]
+    }
+  },
+  "proofs_about": "A good proof of digest, with these changes in its header and in what it says: null leaves a part out, {\"in\": -300} is five minutes ago. sign is right, stranger (another key), public (the public half as a shared secret) or nobody. text is the whole header, longer is more of it in bytes. asks: idp is asked once more first. Neither by nor status: it is nobody that the kit knows",
+  "proofs": [
+    {"says": "a good one", "by": "Digest (program)"},
+    {"says": "the scheme in small letters", "text": "bearer {proof}", "by": "Digest (program)"},
+    {"says": "it says something that nobody knows", "claims": {"news": 1}, "by": "Digest (program)"},
+    {"says": "a program that only compares: the other one has no other rights", "mode": "compare", "by": "Digest (program)"},
+    {"says": "a second time", "twice": true, "status": 401, "reason": "the proof of program digest was used before"},
+
+    {"says": "another scheme", "text": "DPoP {proof}"},
+    {"says": "no scheme", "text": "{proof}"},
+    {"says": "it does not say what it is: something of the program's own", "header": {"typ": null}},
+    {"says": "what a program signs for idp", "header": {"typ": "JWT"}, "claims": {"aud": "https://id.example.org"}},
+    {"says": "an event of idp", "header": {"typ": "secevent+jwt"}},
+
+    {"says": "the program's own rights count", "mode": "own", "status": 401, "reason": "the program's own rights count, and they know no other program"},
+    {"says": "nobody has said that programs may come", "takes": false, "status": 401, "reason": "this program takes no others in"},
+
+    {"says": "two parts", "sign": "missing", "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "four parts", "text": "Bearer {proof}.e30", "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "it is very long", "longer": 4096, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "it wants something to be understood", "header": {"crit": ["exp"]}, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "it is not encoded", "header": {"b64": false}, "status": 401, "reason": "a proof that cannot be read"},
+
+    {"says": "nobody signed it", "header": {"alg": "none"}, "sign": "nobody", "asks": true, "status": 401, "reason": "this is not signed by program digest"},
+    {"says": "it is not signed, and says nothing about it", "sign": "nobody", "asks": true, "status": 401, "reason": "this is not signed by program digest"},
+    {"says": "the public half as a secret", "header": {"alg": "HS256"}, "sign": "public", "asks": true, "status": 401, "reason": "this is not signed by program digest"},
+    {"says": "it names another way of signing", "header": {"alg": "ES384"}, "asks": true, "status": 401, "reason": "this is not signed by program digest"},
+    {"says": "a stranger signed it", "sign": "stranger", "asks": true, "status": 401, "reason": "this is not signed by program digest"},
+    {"says": "a stranger signed it, and brings the key along", "header": {"jwk": {"crv": "P-256", "kty": "EC", "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4", "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM"}}, "sign": "stranger", "asks": true, "status": 401, "reason": "this is not signed by program digest"},
+    {"says": "a stranger signed it, and idp cannot say whether that is the new key", "sign": "stranger", "switches": {"down": true}, "asks": true, "status": 503, "reason": "program digest, or this key of it, is not known here, and idp does not answer"},
+
+    {"says": "it does not say who comes", "claims": {"iss": null}, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "it comes from nobody", "claims": {"iss": ""}, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "a program without a role here", "claims": {"iss": "stranger", "sub": "stranger"}, "asks": true, "status": 401, "reason": "program stranger is not known here"},
+    {"says": "a program without a role here, and idp cannot say whether it has one by now", "claims": {"iss": "stranger", "sub": "stranger"}, "switches": {"down": true}, "asks": true, "status": 503, "reason": "program stranger, or this key of it, is not known here, and idp does not answer"},
+    {"says": "a person is no program", "claims": {"iss": "ada", "sub": "ada"}, "asks": true, "status": 401, "reason": "program ada is not known here"},
+    {"says": "one program in place of another", "claims": {"iss": "attic", "sub": "attic"}, "asks": true, "status": 401, "reason": "this is not signed by program attic"},
+    {"says": "about nobody", "claims": {"sub": null}, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "about another program", "claims": {"sub": "attic"}, "status": 401, "reason": "the proof of program digest says that it is attic"},
+
+    {"says": "for nobody", "claims": {"aud": null}, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "for several", "claims": {"aud": ["https://id.example.org/programs/service", "https://id.example.org"]}, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "for another program", "claims": {"aud": "https://id.example.org/programs/wiki"}, "status": 401, "reason": "the proof of program digest is for https://id.example.org/programs/wiki, not for this program"},
+    {"says": "for a program with this name at another idp", "claims": {"aud": "https://id.example.com/programs/service"}, "status": 401, "reason": "the proof of program digest is for https://id.example.com/programs/service, not for this program"},
+    {"says": "for idp", "claims": {"aud": "https://id.example.org"}, "status": 401, "reason": "the proof of program digest is for https://id.example.org, not for this program"},
+    {"says": "for almost the same name", "claims": {"aud": "https://id.example.org/programs/service/"}, "status": 401, "reason": "the proof of program digest is for https://id.example.org/programs/service/, not for this program"},
+
+    {"says": "it does not say when it was made", "claims": {"iat": null}, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "nor when it ends", "claims": {"exp": null}, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "a time in words", "claims": {"exp": "tomorrow"}, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "half a second", "claims": {"iat": 1.5}, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "good for longer than a minute", "claims": {"exp": {"in": 61}}, "status": 401, "reason": "the proof of program digest is good for longer than a minute"},
+    {"says": "made long ago, for a long time", "claims": {"iat": 0}, "status": 401, "reason": "the proof of program digest is good for longer than a minute"},
+    {"says": "the other clock is a little ahead", "claims": {"iat": {"in": 50}, "exp": {"in": 110}}, "by": "Digest (program)"},
+    {"says": "the other clock is far ahead", "claims": {"iat": {"in": 90}, "exp": {"in": 150}}, "status": 401, "reason": "the proof of program digest comes from the future: one of the two clocks is wrong"},
+    {"says": "the other clock is a little behind", "claims": {"iat": {"in": -90}, "exp": {"in": -30}}, "by": "Digest (program)"},
+    {"says": "it is over", "claims": {"iat": {"in": -121}, "exp": {"in": -61}}, "status": 401, "reason": "the proof of program digest is over, or one of the two clocks is wrong"},
+    {"says": "it has no number", "claims": {"jti": null}, "status": 401, "reason": "a proof that cannot be read"},
+    {"says": "nothing as its number", "claims": {"jti": ""}, "status": 401, "reason": "a proof that cannot be read"},
+
+    {"says": "without idp for a minute", "heard": 60, "by": "Digest (program)"},
+    {"says": "without idp for 16 minutes", "heard": 960, "by": "Digest (program)"},
+    {"says": "without idp for a day and a minute", "heard": 86460, "status": 503, "reason": "idp was not heard for too long"}
+  ],
+  "questions": [
+    {"says": "it does what its role contains", "program": "digest", "by": "Digest (program)", "action": "notebook.read", "thing": ["notebook:42"], "log": "program=digest action=notebook.read thing=notebook:42 answer=yes:g7 rights=4.119"},
+    {"says": "and nothing else", "program": "digest", "by": "Digest (program)", "action": "page.edit", "thing": ["notebook:42"], "log": "program=digest action=page.edit thing=notebook:42 answer=no:missing rights=4.119", "person": "This needs “Write pages”. Ada or Bea can help.", "json": {"code": "refused", "action": "Write pages", "help": ["Ada", "Bea"]}},
+    {"says": "a program that only compares goes by idp here, and logs no difference", "mode": "compare", "program": "digest", "by": "Digest (program)", "action": "page.edit", "thing": ["notebook:42"], "log": "program=digest action=page.edit thing=notebook:42 answer=no:missing rights=4.119", "person": "This needs “Write pages”. Ada or Bea can help."},
+    {"says": "what only people do, whatever its role contains", "program": "attic", "by": "Attic (program)", "action": "people.manage", "now": {"from": "192.168.1.4"}, "log": "program=attic action=people.manage answer=no:person_only rights=4.119", "person": "No key and no agent can do “Manage people”, only a person.", "json": {"code": "in_person", "action": "Manage people", "help": []}},
+    {"says": "nobody signs in for it, whatever the program says", "program": "attic", "by": "Attic (program)", "action": "notebook.delete", "thing": ["notebook:42"], "now": {"signed_in": 1, "with": "passkey"}, "log": "program=attic action=notebook.delete thing=notebook:42 answer=no:proof rights=4.119", "person": "No key and no agent can do “Delete a notebook”, only a person."},
+    {"says": "a role on one thing. A name with two lines is one line in a log", "program": "scribe", "by": "Scribeof the house (program)", "action": "page.edit", "thing": ["page:7", "notebook:42"], "log": "program=scribe action=page.edit thing=page:7/notebook:42 answer=yes:g9 rights=4.119"},
+    {"says": "and on no other", "program": "scribe", "by": "Scribeof the house (program)", "action": "page.edit", "thing": ["page:8", "notebook:43"], "log": "program=scribe action=page.edit thing=page:8/notebook:43 answer=no:missing rights=4.119", "person": "This needs “Write pages”. Ada or Bea can help."},
+    {"says": "without idp for 16 minutes", "program": "digest", "by": "Digest (program)", "action": "notebook.read", "thing": ["notebook:42"], "heard": 960, "log": "program=digest action=notebook.read thing=notebook:42 answer=yes:g7 rights=4.119"},
+    {"says": "without idp for a day and a minute", "program": "digest", "by": "Digest (program)", "action": "notebook.read", "thing": ["notebook:42"], "heard": 86460, "log": "program=digest action=notebook.read thing=notebook:42 answer=no:away rights=4.119", "person": "Rights cannot be checked at the moment. Try again later."},
+    {"says": "it asks for what is not in the manifest", "program": "digest", "by": "Digest (program)", "action": "page.print", "log": "program=digest action=page.print answer=no:unknown rights=4.119", "person": "You may not do this. Ada or Bea can help.", "logs": "asked for what the manifest does not say: program=digest action=page.print answer=no:unknown rights=4.119"}
+  ]
+}

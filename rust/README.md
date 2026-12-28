@@ -69,6 +69,22 @@ match guard.machine(header).await { // the value of `Authorization`
 }
 ```
 
+Other programs come for themselves, with roles of their own ([how](../docu/use.md#another-program-that-comes-for-itself)). Here one is called, there one calls:
+
+```rust,ignore
+let guard = guard.takes_programs();
+match guard.caller(header).await { // in place of `machine`
+    Ok(Caller::Program(program)) => {
+        // whose pages, the program says itself
+        let answer = guard.check_program(&program, "page.read", &[], &Now::default());
+    }
+    …
+}
+
+let proof = idp.proof_for("field-notes")?; // a new one for each call
+let request = request.header("Authorization", proof.reveal());
+```
+
 Signed in means signed in at idp ([how](../docu/use.md#confirmed-a-second-leg-and-out-means-out)): `Watch::with(&idp, (), store, log)`, then `watch.confirm(&trip, &person)` in the callback and `watch.session(&person.session)` at each request.
 
 For accounts that idp keeps ([how](../docu/use.md#accounts-that-idp-keeps)), the program's own page can take the password, `provider.sign_in_here(Typing { … })`, and change it, `provider.change_password(Change { … })`. `Wish::Move(…)` and `Wish::Separate { subject }` are for `begin`.

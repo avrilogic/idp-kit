@@ -1,7 +1,9 @@
 //! Who comes with a key of idp: an agent, a script.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
@@ -74,9 +76,22 @@ impl fmt::Display for KeyRefused {
 
 impl std::error::Error for KeyRefused {}
 
-fn refused<T>(reason: impl Into<String>, away: bool) -> Result<T, KeyRefused> {
+pub(super) fn refused<T>(reason: impl Into<String>, away: bool) -> Result<T, KeyRefused> {
     let reason = reason.into();
     Err(KeyRefused { reason, away })
+}
+
+/// The text of a header that brings one.
+pub(super) fn bearer(authorization: Option<&str>) -> Option<&str> {
+    let (scheme, text) = authorization?.trim().split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| text.trim())
+}
+
+/// What was in use, by its ids.
+#[derive(Default)]
+pub(super) struct Used {
+    pub keys: BTreeSet<String>,
+    pub programs: BTreeSet<String>,
 }
 
 /// The questions to idp for everybody who brings a key that is not known here.
@@ -109,12 +124,9 @@ impl Guard {
         &self,
         authorization: Option<&str>,
     ) -> Result<Option<Machine>, KeyRefused> {
-        let authorization = authorization.unwrap_or_default().trim();
-        let (scheme, text) = authorization.split_once(' ').unwrap_or_default();
-        let text = text.trim();
-        if !scheme.eq_ignore_ascii_case("bearer") || !token::claims(text) {
+        let Some(text) = bearer(authorization).filter(|text| token::claims(text)) else {
             return Ok(None);
-        }
+        };
         let id = match token::read(text) {
             None => {
                 return refused(
@@ -141,7 +153,10 @@ impl Guard {
             is = self.inner.knows(id, &hash).0;
         }
         let machine = is?;
-        self.inner.used([machine.id.clone()]);
+        self.inner.used(Used {
+            keys: [machine.id.clone()].into(),
+            ..Used::default()
+        });
         Ok(Some(machine))
     }
 }
@@ -192,7 +207,7 @@ impl Inner {
     }
 
     /// Waits until idp was asked once more. False: it did not answer.
-    async fn ask_now(&self) -> bool {
+    pub(super) async fn ask_now(&self) -> bool {
         if self
             .ways
             .as_ref()
@@ -235,16 +250,34 @@ impl Inner {
     }
 
     /// idp is told that these are in use, with the next question.
-    pub(super) fn used(&self, ids: impl IntoIterator<Item = String>) {
-        let used = self.used.lock();
-        used.unwrap_or_else(PoisonError::into_inner).extend(ids);
-    }
-
-    pub(super) fn take_used(&self) -> Vec<String> {
+    pub(super) fn used(&self, more: Used) {
         let used = self.used.lock();
         let mut used = used.unwrap_or_else(PoisonError::into_inner);
-        std::iter::from_fn(|| used.pop_first())
-            .take(USED_AT_ONCE)
-            .collect()
+        used.keys.extend(more.keys);
+        used.programs.extend(more.programs);
+    }
+
+    pub(super) fn take_used(&self) -> Used {
+        let used = self.used.lock();
+        let mut used = used.unwrap_or_else(PoisonError::into_inner);
+        let some = |all: &mut BTreeSet<String>| {
+            let some = std::iter::from_fn(|| all.pop_first());
+            some.take(USED_AT_ONCE).collect()
+        };
+        Used {
+            keys: some(&mut used.keys),
+            programs: some(&mut used.programs),
+        }
+    }
+
+    /// idp hears it at once, with the next question.
+    pub(super) fn take_programs(&self) {
+        self.takes_programs.store(true, Ordering::Relaxed);
+        self.rounds
+            .send_modify(|rounds| rounds.wanted = rounds.begun + 1);
+    }
+
+    pub(super) fn takes_programs(&self) -> bool {
+        self.takes_programs.load(Ordering::Relaxed)
     }
 }

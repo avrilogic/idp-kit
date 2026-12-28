@@ -3,6 +3,7 @@ package rights
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/netip"
 	"os"
 	"slices"
@@ -27,14 +28,16 @@ type file struct {
 }
 
 type question struct {
-	Says   string          `json:"says"`
-	Who    string          `json:"who"`
-	Key    json.RawMessage `json:"key"`
-	Chosen string          `json:"chosen"`
-	Action string          `json:"action"`
-	Thing  []string        `json:"thing"`
-	Now    map[string]any  `json:"now"`
-	Is     string          `json:"is"`
+	Says string `json:"says"`
+	Who  string `json:"who"`
+	// Program: it asks for itself, and nobody does.
+	Program string          `json:"program"`
+	Key     json.RawMessage `json:"key"`
+	Chosen  string          `json:"chosen"`
+	Action  string          `json:"action"`
+	Thing   []string        `json:"thing"`
+	Now     map[string]any  `json:"now"`
+	Is      string          `json:"is"`
 }
 
 func read(t *testing.T, name string, into any) {
@@ -95,16 +98,25 @@ func answer(t *testing.T, f file) {
 	for _, q := range f.Cases {
 		who, thing, now := q.asked(t, f.Now)
 		got := b.Check(who, q.Action, thing, now)
+		which := func() (bool, []Thing, Answer) { return b.Which(who, q.Action, now) }
+		if q.Program != "" {
+			program := b.ForProgram(b.Programs.All[q.Program])
+			got = program.Check(q.Action, thing, now)
+			which = func() (bool, []Thing, Answer) { return program.Which(q.Action, now) }
+		}
 		if got.String() != q.Is {
 			t.Errorf("%s: %s, want %s", q.Says, got, q.Is)
 		}
 		// Which and Who say what Check says.
 		if got.No != Mistake {
-			all, these, _ := b.Which(who, q.Action, now)
+			all, these, _ := which()
 			in := func(thing Thing) bool { return slices.Contains(these, thing) }
 			if (all || slices.ContainsFunc(thing, in)) != got.Yes {
 				t.Errorf("%s: Which does not agree", q.Says)
 			}
+		}
+		if q.Program != "" {
+			continue
 		}
 		person := b.Check(Who{Sub: q.Who}, q.Action, thing, now)
 		may := slices.Contains(b.Who(q.Action, thing, now.Time), q.Who)
@@ -152,11 +164,22 @@ func TestStrangeBundles(t *testing.T) {
 	var f file
 	read(t, "rights", &f)
 	const hash = "89e7c0707c533c4234129f9c2c12b0ec09f9d2f76effe92fe4cd8ecaf3d5c5f3"
-	text := strings.Replace(string(f.Bundle), `"format": 1`, `"format": 2, "keys": {"k1": {"sub": "ada", "name": "claude", "agent": true, "until": 7, "actions": ["a"], "secrets": [{"hash": "`+hash+`", "until": 8}]}}`, 1)
+	const number = "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4"
+	text := strings.Replace(string(f.Bundle), `"keys": {}`, `"keys": {"k1": {"sub": "ada", "name": "claude", "agent": true, "until": 7, "actions": ["a"], "secrets": [{"hash": "`+hash+`", "until": 8}]}}`, 1)
 	for _, c := range [][2]string{
-		{`"format": 2`, `"format": 1`},
-		{`"format": 2`, `"format": 3`},
-		{`"keys"`, `"kyes"`},
+		{`"format": 3`, `"format": 1`},
+		{`"format": 3`, `"format": 2`},
+		{`"format": 3`, `"format": 4`},
+		{`"keys": {"k1"`, `"kyes": {"k1"`},
+		{`"audience"`, `"audienec"`},
+		{`"programs"`, `"porgrams"`},
+		{`"name": "Digest",`, ``},
+		{`"name": "Digest"`, `"name": "Digest", "news": 1`},
+		{`"P-256"`, `"P-384"`},
+		{`"EC"`, `"RSA"`},
+		{`"kty"`, `"kid": "k1", "kty"`},
+		{number, number[4:]},
+		{number[:4], "AAAA"},
 		{`"sub": "ada", `, ``},
 		{`"name": "claude", `, ``},
 		{`"agent": true, `, ``},
@@ -165,7 +188,7 @@ func TestStrangeBundles(t *testing.T) {
 		{`"until": 8`, `"since": 8`},
 		{hash, hash[2:]},
 		{hash, "zz" + hash[2:]},
-		{`"format": 2`, `"format": 2, "news": 1`},
+		{`"format": 3`, `"format": 3, "news": 1`},
 		{`"level": "read"`, `"level": "look"`},
 		{`"proof": "again"`, `"proof": "blood"`},
 		{`"person_only"`, `"person_onyl"`},
@@ -190,10 +213,30 @@ func TestStrangeBundles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k := b.Issued["k1"]; b.Format != 2 || k.Sub != "ada" || !k.Agent || *k.Until != 7 || k.Secrets[0].Hash[0] != 0x89 || *k.Secrets[0].Until != 8 {
+	if k := b.Issued["k1"]; b.Format != 3 || k.Sub != "ada" || !k.Agent || *k.Until != 7 || k.Secrets[0].Hash[0] != 0x89 || *k.Secrets[0].Until != 8 {
 		t.Errorf("%+v", k)
 	}
-	if b, err := Read(f.Bundle); err != nil || b.Format != 1 || len(b.Issued) != 0 {
-		t.Error(err)
+	if p := b.Programs; p.Audience != "https://id.example.org/programs/field-notes" || p.All["digest"].Name != "Digest" || len(p.All["digest"].Given) != 1 {
+		t.Errorf("%+v", p)
+	}
+	// What an older idp says.
+	var older map[string]any
+	if err := json.Unmarshal([]byte(text), &older); err != nil {
+		t.Fatal(err)
+	}
+	for format, without := range map[int][]string{2: {"audience", "programs"}, 1: {"audience", "programs", "keys"}} {
+		said := maps.Clone(older)
+		for _, name := range without {
+			delete(said, name)
+		}
+		said["format"] = format
+		raw, err := json.Marshal(said)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := Read(raw)
+		if err != nil || b.Format != int64(format) || len(b.Issued) != format-1 || len(b.Programs.All) != 0 || b.Programs.Audience != "" {
+			t.Error(format, err)
+		}
 	}
 }

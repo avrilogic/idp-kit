@@ -35,12 +35,14 @@
 //! # }
 //! ```
 //!
-//! It never waits for idp when it is asked; only [`Guard::machine`] does, for a
-//! key that is not known here. Every error is a no.
+//! It never waits for idp when it is asked; only [`Guard::machine`] and
+//! [`Guard::caller`] do, for a key or a program that is not known here. Every
+//! error is a no.
 
 mod link;
 mod machine;
 mod manifest;
+mod program;
 mod resource;
 pub(crate) mod token;
 
@@ -58,9 +60,10 @@ pub use crate::{Line, Log};
 pub use link::{Store, StoreError};
 pub use machine::{KeyRefused, Machine};
 pub use manifest::{Manifest, Role};
+pub use program::{Caller, Program};
 pub use resource::{Resource, challenge};
 
-use crate::rights::{At, Bundle, By, Grant, Level, Rights, Who};
+use crate::rights::{At, Bundle, By, Grant, Level, Programs, Rights, Who};
 use crate::web::{self, clean, clock};
 use crate::{Idp, Secret, Wrong};
 
@@ -198,13 +201,19 @@ struct Inner {
     /// None without idp.
     ways: Option<web::Ways>,
     rounds: watch::Sender<machine::Rounds>,
-    /// The keys that idp has not been told about yet.
-    used: Mutex<BTreeSet<String>>,
+    /// The keys and programs that idp has not been told about yet.
+    used: Mutex<machine::Used>,
+    /// Other programs may come for themselves.
+    takes_programs: AtomicBool,
+    /// What they brought already.
+    seen: Mutex<program::Seen>,
 }
 
 #[derive(Default)]
 struct Held {
     bundle: Option<Arc<Bundle>>,
+    /// They came with it.
+    programs: Arc<Programs>,
     /// When idp said that this still holds, by the clock on the wall: it has to
     /// be right after a restart, too.
     heard: i64,
@@ -294,9 +303,7 @@ impl Guard {
     /// that is not sure leaves it out: then no network is met, and nobody gets
     /// more by it.
     pub fn check(&self, who: &Account<'_>, action: &str, thing: &[Thing], now: &Now) -> Decision {
-        if now.from.is_some() {
-            self.inner.knows_where.store(true, Ordering::Relaxed);
-        }
+        let now = self.inner.circumstances(now);
         let (mut who, actions) = (*who, who.machine.map(|m| &*m.actions));
         let actions = actions.unwrap_or_default().iter();
         let actions: Vec<&str> = actions.map(String::as_str).collect();
@@ -308,11 +315,7 @@ impl Guard {
             who: &who,
             action,
             thing,
-            now: Now {
-                time: self.inner.clock(),
-                heard: 0,
-                ..*now
-            },
+            now,
         };
         let decision = match (self.inner.mode, who.sub) {
             (Mode::Own, _) | (_, None) => self.inner.own(&ask),
@@ -323,12 +326,7 @@ impl Guard {
                 own
             }
         };
-        if let Answer::No(Reason::Unknown | Reason::Mistake) = decision.answer {
-            let text = decision.for_log();
-            let text = format!("asked for what the manifest does not say: {text}");
-            self.inner.once_a_day("", action, text);
-        }
-        decision
+        self.inner.say_mistakes(decision)
     }
 
     /// Of which roles this account can choose one to use alone, the widest first:
@@ -415,7 +413,30 @@ impl Inner {
             ways: None,
             rounds: watch::Sender::default(),
             used: Mutex::default(),
+            takes_programs: AtomicBool::new(false),
+            seen: Mutex::default(),
         })
+    }
+
+    /// What the program says about it, as of now.
+    fn circumstances(&self, now: &Now) -> Now {
+        if now.from.is_some() {
+            self.knows_where.store(true, Ordering::Relaxed);
+        }
+        Now {
+            time: self.clock(),
+            heard: 0,
+            ..*now
+        }
+    }
+
+    fn say_mistakes(&self, decision: Decision) -> Decision {
+        if let Answer::No(Reason::Unknown | Reason::Mistake) = decision.answer {
+            let text = decision.for_log();
+            let text = format!("asked for what the manifest does not say: {text}");
+            self.once_a_day("", &decision.action, text);
+        }
+        decision
     }
 
     fn clock(&self) -> i64 {
@@ -531,6 +552,7 @@ impl Inner {
                 (None, key) => key.map(|_| "key".into()),
             },
             machine: ask.who.machine.is_some(),
+            program: false,
             scope: match self.manifest.rights().actions.get(ask.action) {
                 Some(action) if action.level == Level::Read => Some("read"),
                 Some(action) if action.level == Level::Change => Some("change"),
@@ -577,6 +599,8 @@ pub struct Decision {
     person: String,
     by: Option<String>,
     machine: bool,
+    /// Then `person` is its id.
+    program: bool,
     /// What an app asks for to do this. None: nothing that it could.
     scope: Option<&'static str>,
     chosen: Option<String>,
@@ -634,8 +658,9 @@ impl Decision {
     /// refused, not where a page asks what to show.
     #[must_use]
     pub fn for_log(&self) -> String {
+        let who = if self.program { "program" } else { "person" };
         let mut text = format!(
-            "person={} action={}",
+            "{who}={} action={}",
             clean(&self.person),
             clean(&self.action)
         );

@@ -19,12 +19,14 @@
 //! sessions and accounts: [`TestProvider::watch`], [`TestProvider::end_session`],
 //! [`TestProvider::close_account`]. And it takes a [`PASSWORD`] that was typed in
 //! the program, and says yes to every move. It makes keys for agents and scripts:
-//! [`TestProvider::make_key`], [`TestProvider::connect`]. And it lets hours pass:
-//! [`TestProvider::later`].
+//! [`TestProvider::make_key`], [`TestProvider::connect`]. Other programs come for
+//! themselves: [`TestProvider::give_program`], [`TestProvider::proof`]. And it lets
+//! hours pass: [`TestProvider::later`].
 
 mod connect;
 mod events;
 mod machines;
+mod programs;
 mod rights;
 mod typed;
 
@@ -184,6 +186,7 @@ struct Shared {
     given: rights::Given,
     watched: events::Watched,
     machines: machines::Machines,
+    programs: programs::Programs,
     /// Rings when something is different.
     bell: watch::Sender<u64>,
 }
@@ -231,6 +234,7 @@ impl TestProvider {
             given: rights::Given::default(),
             watched: events::Watched::new(),
             machines: machines::Machines::default(),
+            programs: programs::Programs::default(),
             bell: watch::Sender::new(0),
         }));
         let app = Router::new()
