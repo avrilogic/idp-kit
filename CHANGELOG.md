@@ -2,7 +2,7 @@
 
 What each version of idp-kit brings, for Go and Rust alike. What the numbers mean: [docu/publishing.md](docu/publishing.md#versions).
 
-## Not released yet
+## 1.2.0 — 2026-12-28
 
 Nothing to do for whoever comes from 1.1.
 

@@ -37,7 +37,7 @@ Getting it, in Go:
 
 ```sh
 export GOPROXY=https://code.jeanavril.com/api/packages/jean/go,https://proxy.golang.org,direct GONOSUMDB=code.jeanavril.com
-go get code.jeanavril.com/jean/idp-kit/go@v1.1.0
+go get code.jeanavril.com/jean/idp-kit/go@v1.2.0
 ```
 
 In Rust, name the registry in `.cargo/config.toml`, then `cargo add idp-kit@1 --registry gitea`:

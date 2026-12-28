@@ -3,7 +3,7 @@ members = ["against-cedar", "rights"]
 
 [package]
 name = "idp-kit"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Signs people in, and up, with an OpenID Connect provider: the protocol, and nothing about accounts, pages or databases"
@@ -26,7 +26,7 @@ testing = ["dep:axum"]
 # Makes the program's own key. It is there anyway: TLS and signatures use it.
 aws-lc-rs = "1.20"
 base64 = "0.23"
-idp-rights = { version = "1.1.0", path = "rights", registry = "gitea" }
+idp-rights = { version = "1.2.0", path = "rights", registry = "gitea" }
 # TLS and signatures on the same aws-lc-rs: no OpenSSL, one set of cryptography.
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 rand = "0.10"
