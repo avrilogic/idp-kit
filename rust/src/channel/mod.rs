@@ -35,8 +35,8 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use crate::web::clean;
-use crate::{Idp, Log};
+use crate::web::{self, clean};
+use crate::{Idp, Log, Secret, Wrong};
 use keeper::{Keeper, USUAL};
 
 // Lints are for what is written by hand.
@@ -45,6 +45,29 @@ mod generated {
     connectrpc::include_generated!();
 }
 use generated::idp::v1 as pb;
+
+/// How the program reaches idp, if it is not connected by [`Idp`].
+#[derive(Clone)]
+pub struct Settings {
+    /// idp's **internal** address, `https://idp.internal:8861`. The public one
+    /// does not answer.
+    pub address: String,
+    /// The program's name at idp, as for signing in.
+    pub client_id: String,
+    /// Its password there.
+    pub client_secret: Secret,
+    /// The certificate of idp's own CA, as PEM. Then no other is believed.
+    /// None: those of the system.
+    pub ca: Option<String>,
+    /// Where lines for the log go.
+    pub log: Log,
+}
+
+impl fmt::Debug for Settings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Settings({} at {})", self.client_id, self.address)
+    }
+}
 
 /// What a program can be asked. What is not named is not asked for.
 #[derive(Clone, Default)]
@@ -189,9 +212,32 @@ impl Channel {
     ///
     /// Several copies of a program may each keep one: idp asks the newest.
     pub fn keep(idp: &Idp, program: Program, log: Log) -> Channel {
+        Channel::by(idp.ways(), program, log)
+    }
+
+    /// The same for a program whose settings somebody carried to it.
+    ///
+    /// # Errors
+    ///
+    /// Settings that cannot work.
+    pub fn start(settings: Settings, program: Program) -> Result<Channel, Wrong> {
+        let Settings {
+            address,
+            client_id,
+            client_secret,
+            ca,
+            log,
+        } = settings;
+        // The channel does not ask who idp is.
+        let issuer = String::new();
+        let ways = web::fixed(&address, client_id, client_secret, ca.as_deref(), issuer)?;
+        Ok(Channel::by(ways, program, log))
+    }
+
+    fn by(ways: web::Ways, program: Program, log: Log) -> Channel {
         let keeper = Keeper::new(program, log, USUAL);
         Channel {
-            task: tokio::spawn(keeper.run(idp.ways())),
+            task: tokio::spawn(keeper.run(ways)),
         }
     }
 }

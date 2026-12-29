@@ -434,6 +434,27 @@ async fn an_idp_without_channels() {
 }
 
 #[tokio::test]
+async fn with_settings_of_its_own() {
+    let mut idp = Idp::play().await;
+    let settings = |address: &str, secret: &str| Settings {
+        address: address.into(),
+        client_id: "notes".into(),
+        client_secret: Secret(secret.into()),
+        ca: None,
+        log: Lines::default().log(),
+    };
+    let program = Program::default().notifications(FieldNotes::default());
+    let _channel = Channel::start(settings(&idp.at, "s"), program.clone()).unwrap();
+    // One way for good, so the next channel goes the same.
+    drop(idp.next().await);
+    assert_eq!(idp.next().await.auth, "Bearer t2");
+    for (address, secret) in [("", "s"), (&*idp.at, ""), ("http://idp.example.org:8861", "s")] {
+        let wrong = settings(address, secret);
+        assert!(Channel::start(wrong, program.clone()).is_err(), "{address}");
+    }
+}
+
+#[tokio::test]
 async fn a_program_that_is_slow_or_breaks() {
     for says in ["slow", "panic"] {
         let mut idp = Idp::play().await;

@@ -333,6 +333,24 @@ func TestAnIdpWithoutChannels(t *testing.T) {
 	log.has(t, "idp says 400, invalid_client")
 }
 
+func TestWithSettingsOfItsOwn(t *testing.T) {
+	i, _ := play(t)
+	s := Settings{Address: i.URL, ClientID: "notes", ClientSecret: "s", Log: nowhere}
+	if err := Start(t.Context(), s, Program{&fieldNotes{}}); err != nil {
+		t.Fatal(err)
+	}
+	// One way for good, so the next channel goes the same.
+	i.next(t).end <- nil
+	if second := i.next(t); second.auth != "Bearer t2" {
+		t.Fatal(second.auth)
+	}
+	for _, wrong := range []Settings{{}, {Address: i.URL, ClientID: "notes"}, {Address: "http://idp.example.org:8861", ClientID: "notes", ClientSecret: "s"}} {
+		if err := Start(t.Context(), wrong, Program{}); err == nil {
+			t.Errorf("%+v is taken", wrong)
+		}
+	}
+}
+
 func TestASlowProgram(t *testing.T) {
 	i, way := play(t)
 	keep(t.Context(), web.NewWays(way), Program{slow{}}, nowhere, hurry)

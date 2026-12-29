@@ -523,7 +523,7 @@ sequenceDiagram
 
 ## What it tells people, set at idp
 
-Needs idp from the version with channels on, and a [connection by one line](#connecting-with-idp-by-one-line). People can set at idp what each of their programs tells them, on one page.
+Needs idp from the version with channels on. People can set at idp what each of their programs tells them, on one page.
 The program keeps the settings, its rules and its own page; idp asks it when somebody looks, and keeps nothing of it.
 
 ```mermaid
@@ -544,6 +544,8 @@ sequenceDiagram
    what the program's own page uses. Each returns how things are afterwards.
 2. **Keep the channel**, beside the guard and the watch: `Channel::keep(&idp, Program::default().notifications(settings), log)` in Rust, with the feature `channel`, as long as the value lives;
    `channel.Keep(ctx, idp, channel.Program{Notifications: settings}, log)` in Go, until `ctx` ends.
+   Without a [connection by one line](#connecting-with-idp-by-one-line) it is `Channel::start` / `channel.Start`, with idp's **internal** address, client id and secret as for signing in, and the
+   certificate of idp's own CA (`idp backchannel ca`).
 
 - **Whom it is about** is `account`, the `subject` of a person. Nobody here with it: `No::Account` / `channel.ErrNoAccount`.
 - **The rules stay here.** Whoever sits at an open session at idp may be a thief: what guards an account cannot be switched off, there as little as here. `No::Allowed("…")` /

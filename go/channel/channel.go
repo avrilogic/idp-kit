@@ -23,6 +23,23 @@ import (
 	"code.jeanavril.com/jean/idp-kit/go/internal/web"
 )
 
+// Settings say how the program reaches idp, if it is not connected by
+// [idpkit.Idp].
+type Settings struct {
+	// Address is idp's internal one, https://idp.internal:8861. The public one
+	// does not answer.
+	Address string
+	// ClientID and ClientSecret are the program's name and password at idp, as
+	// for signing in.
+	ClientID     string
+	ClientSecret idpkit.Secret
+	// CA is the certificate of idp's own CA, as PEM. Then no other is believed.
+	// Empty: those of the system.
+	CA []byte
+	// Log is where lines go; nil: slog.Default().
+	Log *slog.Logger
+}
+
 // Program is what a program can be asked. What is nil is not asked for.
 type Program struct {
 	Notifications Notifications
@@ -236,6 +253,16 @@ var usual = times{
 // Several copies of a program may each keep one: idp asks the newest.
 func Keep(ctx context.Context, idp *idpkit.Idp, program Program, log *slog.Logger) {
 	keep(ctx, idp.Ways(), program, log, usual)
+}
+
+// Start does the same for a program whose settings somebody carried to it. The
+// error: settings that cannot work.
+func Start(ctx context.Context, s Settings, program Program) error {
+	ways, err := web.Fixed(s.Address, s.ClientID, string(s.ClientSecret), s.CA, "")
+	if err == nil {
+		keep(ctx, ways, program, s.Log, usual)
+	}
+	return err
 }
 
 func keep(ctx context.Context, ways *web.Ways, program Program, log *slog.Logger, t times) {

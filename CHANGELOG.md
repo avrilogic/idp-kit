@@ -2,6 +2,13 @@
 
 What each version of idp-kit brings, for Go and Rust alike. What the numbers mean: [docu/publishing.md](docu/publishing.md#versions).
 
+## Unreleased
+
+Nothing to do for whoever comes from 1.3.
+
+- **A channel without a line:** a program whose address, client id and secret for idp stand in its settings can keep one as well: `channel.Start` / `Channel::start`, as with the guard and
+  the watch ([how](docu/use.md#what-it-tells-people-set-at-idp))
+
 ## 1.3.0 — 2026-12-29
 
 Nothing to do for whoever comes from 1.2, unless a program builds a `Person` or `Claims` of its own in Rust: they have one field more.
