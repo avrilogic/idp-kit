@@ -90,6 +90,8 @@ type account struct {
 	// Number of the event as of which it is like this.
 	Number int64   `json:"number,omitempty"`
 	Claims *Claims `json:"claims,omitempty"`
+	// Done: it is gone, and the program has cleared up.
+	Done bool `json:"done,omitempty"`
 }
 
 // read takes what stands in the store.
@@ -190,7 +192,7 @@ func (s *state) set(sub, state string, claims *Claims, number, now int64) {
 	default:
 		state = closed
 	}
-	s.Accounts[sub] = account{state, number, claims}
+	s.Accounts[sub] = account{state, number, claims, state == gone && s.Accounts[sub].Done}
 	if state == open {
 		return
 	}
@@ -206,6 +208,26 @@ func (s *state) set(sub, state string, claims *Claims, number, now int64) {
 func (s *state) ask(sub string) {
 	if _, known := s.Accounts[sub]; !known {
 		s.Accounts[sub] = account{State: asked}
+	}
+}
+
+// left is who is gone for good while the program has not cleared up yet, in order.
+func (s *state) left() []string {
+	subs := []string{}
+	for sub, one := range s.Accounts {
+		if one.State == gone && !one.Done {
+			subs = append(subs, sub)
+		}
+	}
+	slices.Sort(subs)
+	return subs
+}
+
+// done: the program has cleared up after somebody who is gone.
+func (s *state) done(sub string) {
+	if one := s.Accounts[sub]; one.State == gone {
+		one.Done = true
+		s.Accounts[sub] = one
 	}
 }
 
@@ -250,7 +272,7 @@ func (s *state) apply(e event, now int64) {
 		if before.State == "" || before.State == asked {
 			before.State = open
 		}
-		s.Accounts[e.Sub] = account{before.State, e.Number, e.Claims}
+		s.Accounts[e.Sub] = account{before.State, e.Number, e.Claims, before.Done}
 	}
 }
 
@@ -527,7 +549,7 @@ func (s *state) confirm(c callback, now int64) (verdict, string) {
 	s.Sessions[c.Sid] = session{State: live, Since: now, Number: ours.Number, Sub: ours.Sub}
 	if who.State != open || who.Claims == nil {
 		claims := c.Claims
-		s.Accounts[c.Sub] = account{open, max(who.Number, ours.Number), &claims}
+		s.Accounts[c.Sub] = account{State: open, Number: max(who.Number, ours.Number), Claims: &claims}
 	}
 	return yes, ""
 }

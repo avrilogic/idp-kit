@@ -127,6 +127,9 @@ pub(super) struct Account {
     pub number: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claims: Option<Claims>,
+    /// It is gone, and the program has cleared up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
 }
 
 /// More than so many seconds since then. A time that is still to come was
@@ -396,11 +399,13 @@ impl Kept {
 
     /// idp says how an account is, and with it goes what is signed in with it.
     fn set(&mut self, sub: &str, state: Word, claims: Option<Claims>, number: i64, now: i64) {
-        let claims = claims.filter(|_| state != Word::Gone);
+        let gone = state == Word::Gone;
+        let before = self.accounts.get(sub);
         let account = Account {
             state,
             number,
-            claims,
+            claims: claims.filter(|_| !gone),
+            done: gone && before.is_some_and(|one| one.done),
         };
         self.accounts.insert(sub.to_owned(), account);
         if state != Word::Open {
@@ -415,8 +420,24 @@ impl Kept {
             state: Word::Asked,
             number: 0,
             claims: None,
+            done: false,
         };
         self.accounts.entry(sub.to_owned()).or_insert(asked);
+    }
+
+    /// Who is gone for good while the program has not cleared up yet, in order.
+    pub fn left(&self) -> Vec<String> {
+        let all = self.accounts.iter();
+        let left = all.filter(|(_, one)| one.state == Word::Gone && !one.done);
+        left.map(|(sub, _)| sub.clone()).collect()
+    }
+
+    /// The program has cleared up after somebody who is gone.
+    pub fn done(&mut self, sub: &str) {
+        let one = self.accounts.get_mut(sub);
+        if let Some(one) = one.filter(|one| one.state == Word::Gone) {
+            one.done = true;
+        }
     }
 
     fn apply(&mut self, e: &Event, now: i64) {
@@ -444,6 +465,7 @@ impl Kept {
                     state: state.filter(|s| *s != Word::Asked).unwrap_or(Word::Open),
                     number: e.number,
                     claims: e.claims.clone(),
+                    done: before.is_some_and(|one| one.done),
                 };
                 self.accounts.insert(e.sub.clone(), account);
             }
@@ -650,6 +672,7 @@ impl Kept {
                 state: Word::Open,
                 number: who.map_or(0, |who| who.number).max(ours.number),
                 claims: Some(c.claims.clone()),
+                done: false,
             };
             self.accounts.insert(c.sub.clone(), account);
         }
@@ -791,6 +814,8 @@ mod tests {
         #[serde(default)]
         said: Said,
         holds: Option<Holds>,
+        left: Option<Vec<String>>,
+        done: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -880,6 +905,10 @@ mod tests {
                 assert_eq!(s.due(now), due);
             } else if let Some(holds) = &self.holds {
                 assert_eq!(s.holds(self.said.clone()), *holds);
+            } else if let Some(left) = &self.left {
+                assert_eq!(s.left(), *left);
+            } else if let Some(sub) = &self.done {
+                s.done(sub);
             } else {
                 panic!("nothing happens");
             }

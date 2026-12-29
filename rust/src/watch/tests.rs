@@ -742,6 +742,67 @@ async fn what_the_program_says() {
     until(what, async || p.watch.claims(sub).is_none()).await;
 }
 
+/// A program that clears up.
+#[derive(Clone, Default)]
+struct Clears(Arc<Mutex<Cleared>>);
+
+#[derive(Default)]
+struct Cleared {
+    linked: Vec<String>,
+    told: Vec<String>,
+    works: bool,
+}
+
+impl Program for Clears {
+    async fn accounts(&self) -> Result<Option<Vec<String>>, StoreError> {
+        Ok(Some(self.0.lock().unwrap().linked.clone()))
+    }
+
+    async fn gone(&self, sub: &str) -> Result<Option<()>, StoreError> {
+        let mut now = self.0.lock().unwrap();
+        now.told.push(sub.to_owned());
+        if !now.works {
+            return Err("no\ndatabase".into());
+        }
+        now.linked.retain(|one| one != sub);
+        Ok(Some(()))
+    }
+}
+
+/// Whoever is gone for good is told to the program until it has cleared up, and
+/// not once more, also if it starts again in between.
+#[tokio::test]
+async fn gone_for_good() {
+    let there = provider(Switches::default()).await;
+    let (says, store) = (Clears::default(), Row::default());
+    let p = begin_with(&there, says.clone(), &store, 0, |_| {}).await;
+    p.log.wait_for("sessions are compared with idp").await;
+    let who = p.signs(&there).await;
+    let sub = who.subject.as_str();
+    says.0.lock().unwrap().linked = vec![sub.into(), "sub-2".into()];
+    p.watch.changed();
+
+    there.close_account(sub);
+    p.ends(&who.session).await;
+    there.remove_account(sub);
+    let why = format!("the program has not cleared up after {sub:?}, who is gone: nodatabase");
+    p.log.wait_for(&why).await;
+    let told = std::mem::take(&mut says.0.lock().unwrap().told);
+    assert!(told.iter().all(|one| one == sub), "{told:?}");
+    drop(p);
+
+    // Another start: it is told again, and then it works.
+    says.0.lock().unwrap().works = true;
+    says.0.lock().unwrap().told.clear();
+    let p = begin_with(&there, says.clone(), &store, 0, |_| {}).await;
+    let what = || format!("idp hears of {:?}", there.compared());
+    until(what, async || there.compared().accounts == ["sub-2"]).await;
+    drop(p);
+    let p = begin_with(&there, says.clone(), &store, 0, |_| {}).await;
+    p.log.wait_for("sessions are compared with idp").await;
+    assert_eq!(says.0.lock().unwrap().told, [sub]);
+}
+
 #[tokio::test]
 async fn connected() {
     let there = provider(Switches::default()).await;

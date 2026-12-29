@@ -70,6 +70,18 @@ type Program struct {
 	Administrators func(context.Context) ([]string, error)
 	// KeptHere is how many accounts the program keeps itself.
 	KeptHere func(context.Context) (int, error)
+	// Gone: the account sub is gone at idp, for good. The program deletes or
+	// empties what it has of the person, and separates the account; nil once
+	// nothing is left to do. Nothing brings them back afterwards, so do it in one
+	// transaction, and do nothing if nobody is found: several processes may be told,
+	// and one of them more than once.
+	//
+	// Only this one says something is over that can never go on. [Closed] can
+	// change.
+	//
+	// If it fails, it is told again, after ten minutes at most, and also after a
+	// restart. That holds nothing else up.
+	Gone func(ctx context.Context, sub string) error
 }
 
 func (p Program) says(ctx context.Context) (s said, err error) {
@@ -108,7 +120,8 @@ const (
 	Rests Is = "rests"
 	// Over: this session has ended, for good.
 	Over Is = "over"
-	// Closed: nothing of this account goes on here. That can change.
+	// Closed: nothing of this account goes on here. That can change; whether it is
+	// for good, Program.Gone is told.
 	Closed Is = "closed"
 )
 
@@ -231,6 +244,9 @@ func by(ctx context.Context, ways *web.Ways, program Program, store idpkit.KeySt
 	}
 	go (&link{Watch: w}).run(ctx)
 	go w.lookAround(ctx)
+	if program.Gone != nil {
+		go w.clearUp(ctx)
+	}
 	return w, nil
 }
 

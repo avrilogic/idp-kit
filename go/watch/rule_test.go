@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -36,6 +37,8 @@ type step struct {
 	Due       *bool
 	Said      said
 	Holds     *holds
+	Left      *[]string
+	Done      *string
 }
 
 type book struct {
@@ -214,6 +217,12 @@ func (c *step) play(t *testing.T, number int, s *state, kept []byte) {
 		if got := s.holds(c.Said); !reflect.DeepEqual(got, *c.Holds) {
 			t.Errorf("step %d: holds %+v, want %+v", number, got, *c.Holds)
 		}
+	case c.Left != nil:
+		if got := s.left(); !slices.Equal(got, *c.Left) {
+			t.Errorf("step %d: left is %q, want %q", number, got, *c.Left)
+		}
+	case c.Done != nil:
+		s.done(*c.Done)
 	default:
 		t.Errorf("step %d: nothing happens", number)
 	}

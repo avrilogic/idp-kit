@@ -14,7 +14,7 @@ in [`jean/idp`](https://code.jeanavril.com/jean/idp).
 - Connecting by one line is in `idp.rs` and `idp.go`, with its cases in `cases/line.json` and `cases/pairing.json`; the contract is
   `specs/012-pairing/contracts/http.md` in `jean/idp`.
 - Which sessions and accounts of idp go on is in `watch`: the rule in `rule.rs` and `rule.go`, without I/O, with its cases in `cases/watch.json`; the contract is
-  `specs/002-confirmed-sign-in/contracts/http.md` in `jean/idp`.
+  `specs/002-confirmed-sign-in/contracts/http.md` in `jean/idp`. `gone.rs` and `gone.go` tell the program who is gone for good.
 - Accounts from services: typed passwords are in `typed.rs` and `typed.go`, with their cases in `cases/typing.json` and `cases/passwords.json`; moving and separating are wishes,
   with `cases/moves.json`; the contract is `specs/003-accounts-from-services/contracts/http.md` in `jean/idp`.
 - Keys of agents and scripts: how one is written is in `token.rs` and `internal/token`, who comes with it in `guard/machine.rs` and `guard/machine.go`, with their cases in

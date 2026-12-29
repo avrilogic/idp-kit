@@ -209,7 +209,7 @@ To connect a program that signs in with idp already:
 | `Goes` | go on. If it is not `sensitive`, idp was not heard for a quarter of an hour: refuse what administrators do, and say on the page that idp cannot be reached |
 | `Rests` | answer *503*, and **keep** the session and the key. idp was not heard for more than a day, or not yet for this account. It goes on by itself |
 | `Over` | delete the session. They sign in again |
-| `Closed` | the account is closed at idp, or may not use this program any more. Refuse, and keep what belongs to it: that can change |
+| `Closed` | the account is closed at idp, or may not use this program any more. Refuse, and keep what belongs to it: that can change. Whether it is for good, [the program is told](#gone-for-good) |
 
 How much goes on without idp depends on when it was heard last:
 
@@ -236,6 +236,7 @@ How much goes on without idp depends on when it was heard last:
 | `no news about sessions: …` | the program goes on by the table above. The kit asks again, after half a minute at most |
 | `no news about sessions: … says 404` | this idp does not tell of sessions yet |
 | `no news about sessions: the program cannot say …` | [what the program tells idp](#what-the-program-tells-idp) fails. Until it works, nothing is heard and nobody signs in |
+| `the program has not cleared up after …, who is gone: …` | what the program does with [whoever is gone for good](#gone-for-good) fails. The kit tells it again, the first time after a second, later every ten minutes |
 | `… it is an older copy` | idp was restored without its new epoch, or it is another idp |
 | `what was kept about sessions is no use: …` | nothing: everybody signs in again |
 
@@ -313,6 +314,40 @@ With each comparison, after a start and once a day, the watch asks the program (
 
 After any of this has changed, and after its transaction: `changed()` / `Changed()`. The watch compares within a second or two, once for all that has changed until then. If a function
 fails, nothing is compared and nothing is heard until it works again, as with the store: a list that is missing by mistake would cost people their connection.
+
+## Gone for good
+
+Whoever deletes their account at idp has 30 days to change their mind. During that time it is `Closed`. After it idp has nothing of them left, and tells every program where they have been.
+Then the program should not have their name and address either.
+
+```mermaid
+sequenceDiagram
+    participant I as idp
+    participant K as the kit
+    participant P as Program
+    I->>K: gone for good
+    K->>K: into the store
+    loop until it works
+        K->>P: gone(sub)
+        P->>P: one transaction: empty the account, separate it
+    end
+    K->>I: the accounts that are left, with the next comparison
+    Note over I: it is not among them: cleared up
+```
+
+Give `watch::Program::gone` / `watch.Program.Gone`. It gets the `subject` and does its part:
+
+1. Find the account that is connected with it. **Nobody found is no failure:** there is nothing left to do.
+2. **One transaction:** name, address, sessions, keys, and whatever else is about the person are deleted or emptied, **and the account is separated** from idp, so that `accounts` does not name it any
+   more. Rows of others that point to the account need not go with it: keep the account's row and its id, and empty the rest.
+3. Return. An error means that it is not done, and the kit tells it again, also after a restart.
+
+- **There is no way back**, so nothing else says it: not `Closed`, not a program that idp does not know any more, not an account that idp has never heard of.
+- Several processes of a program may be told at the same moment, and one of them more than once.
+- An account that was only connected, and is kept by the program: it belongs to the program and has its own password. Then separating it is all there is to do.
+- Give `accounts` as well. By that idp hears who is cleared up.
+- Copies that the kit does not know of stay the program's own affair: logs, files, backups. The kit itself forgets name and address with the first word of idp.
+- A program that leaves it out goes on as before: the account is closed for good, and what it has of the person stays. Whoever was gone before the program could clear up is told when it can.
 
 ## What somebody may do
 

@@ -30,6 +30,7 @@
 //! when it is asked, except in [`Watch::confirm`].
 
 mod event;
+mod gone;
 mod keeper;
 mod link;
 mod program;
@@ -94,7 +95,8 @@ pub enum Standing {
     Rests,
     /// This session has ended, for good.
     Over,
-    /// Nothing of this account goes on here. That can change.
+    /// Nothing of this account goes on here. That can change; whether it is for
+    /// good, [`Program::gone`] is told.
     Closed,
 }
 
@@ -173,7 +175,7 @@ const LOOKS: Duration = Duration::from_secs(1);
 pub struct Watch {
     inner: Arc<Inner>,
     ways: Ways,
-    tasks: [JoinHandle<()>; 2],
+    tasks: [JoinHandle<()>; 3],
 }
 
 impl Drop for Watch {
@@ -324,6 +326,7 @@ impl Watch {
             changed: AtomicBool::new(false),
         });
         let asks = tokio::spawn(link::run(inner.clone(), ways.clone()));
+        let clears = tokio::spawn(gone::run(inner.clone()));
         let looks = tokio::spawn({
             let (inner, ways) = (inner.clone(), ways.clone());
             async move { inner.look_around(ways).await }
@@ -331,7 +334,7 @@ impl Watch {
         Ok(Watch {
             inner,
             ways,
-            tasks: [asks, looks],
+            tasks: [asks, looks, clears],
         })
     }
 

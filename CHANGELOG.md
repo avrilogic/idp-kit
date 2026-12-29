@@ -2,6 +2,13 @@
 
 What each version of idp-kit brings, for Go and Rust alike. What the numbers mean: [docu/publishing.md](docu/publishing.md#versions).
 
+## Unreleased
+
+Nothing to do for whoever comes from 1.4.
+
+- **Gone for good:** a program is told when somebody's account at idp is deleted for good, and can empty what it has of them: `watch::Program::gone` / `watch.Program.Gone`. It is told again until that has worked.
+  Whoever was deleted earlier is told as well ([how](docu/use.md#gone-for-good))
+
 ## 1.4.0 — 2026-12-29
 
 Nothing to do for whoever comes from 1.3.

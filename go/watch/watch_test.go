@@ -705,6 +705,65 @@ func TestWhatTheProgramSays(t *testing.T) {
 	until(t, func() string { return "the watch still knows them" }, func() bool { return p.Claims(who.Subject) == nil })
 }
 
+// Whoever is gone for good is told to the program until it has cleared up, and not
+// once more, also if it starts again in between.
+func TestGoneForGood(t *testing.T) {
+	t.Parallel()
+	there, store := provider(t, oidctest.Switches{}), &row{}
+	var mu sync.Mutex
+	var linked, told []string
+	broken := errors.New("no\ndatabase")
+	says := watch.Program{
+		Accounts: func(context.Context) ([]string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(linked), nil
+		},
+		Gone: func(_ context.Context, sub string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			told = append(told, sub)
+			if broken == nil {
+				linked = slices.DeleteFunc(linked, func(one string) bool { return one == sub })
+			}
+			return broken
+		},
+	}
+	p := beginWith(t, there, says, store, 0, nil)
+	p.log.waitFor(t, "sessions are compared with idp")
+	who := p.signs()
+	mu.Lock()
+	linked = []string{who.Subject, "sub-2"}
+	mu.Unlock()
+	p.Changed()
+
+	there.CloseAccount(who.Subject)
+	p.becomes(who.Session, watch.Over)
+	there.RemoveAccount(who.Subject)
+	p.log.waitFor(t, fmt.Sprintf("the program has not cleared up after %q, who is gone: nodatabase", who.Subject))
+	mu.Lock()
+	if slices.Contains(told, "sub-2") || told[0] != who.Subject {
+		t.Errorf("told: %q", told)
+	}
+	mu.Unlock()
+	p.stop()
+
+	// Another start: it is told again, and then it works.
+	mu.Lock()
+	broken, told = nil, nil
+	mu.Unlock()
+	p = beginWith(t, there, says, store, 0, nil)
+	until(t, func() string { return fmt.Sprintf("idp hears of %+v", there.Compared()) },
+		func() bool { return slices.Equal(there.Compared().Accounts, []string{"sub-2"}) })
+	p.stop()
+	beginWith(t, there, says, store, 0, nil).log.waitFor(t, "sessions are compared with idp")
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(told, []string{who.Subject}) {
+		t.Errorf("told: %q", told)
+	}
+}
+
 func TestConnected(t *testing.T) {
 	t.Parallel()
 	there := provider(t, oidctest.Switches{})
