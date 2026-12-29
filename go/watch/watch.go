@@ -127,13 +127,15 @@ type Claims struct {
 	Username      string `json:"preferred_username,omitempty"`
 	Email         string `json:"email,omitempty"`
 	EmailVerified bool   `json:"email_verified,omitempty"`
+	// Language is what they read, such as "de" or "pt-BR".
+	Language string `json:"locale,omitempty"`
 }
 
 func (c *Claims) clean() *Claims {
 	if c == nil {
 		return nil
 	}
-	return &Claims{web.Clean(c.Name), web.Clean(c.Username), web.Clean(c.Email), c.EmailVerified}
+	return &Claims{web.Clean(c.Name), web.Clean(c.Username), web.Clean(c.Email), c.EmailVerified, web.Clean(c.Language)}
 }
 
 // State is where the watch stands, for a page for administrators.
@@ -275,7 +277,7 @@ func refuse(kind idpkit.Kind, reason string) error {
 func (w *Watch) Confirm(ctx context.Context, trip idpkit.Trip, person idpkit.Person) error {
 	c := callback{
 		Txn: trip.Nonce, Sid: person.Session, Sub: person.Subject, Acr: person.SignedIn.Strength,
-		Claims: Claims{person.Name, person.Username, person.Email, person.Email != ""},
+		Claims: Claims{person.Name, person.Username, person.Email, person.Email != "", person.Language},
 	}
 	over := time.After(w.confirm)
 	for last := false; ; {

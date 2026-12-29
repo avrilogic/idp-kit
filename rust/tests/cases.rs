@@ -178,6 +178,7 @@ struct Named {
     name: String,
     // Not every case is about these.
     username: Option<String>,
+    language: Option<String>,
     session: Option<String>,
     with: Option<Vec<String>>,
 }
@@ -194,6 +195,7 @@ async fn people() {
             email: person.email.unwrap_or_default(),
             name: person.name.unwrap_or_default(),
             username: case.person.username.as_ref().map(|_| username),
+            language: person.language,
             session: case.person.session.as_ref().map(|_| person.session),
             with: case.person.with.as_ref().map(|_| person.with),
         };

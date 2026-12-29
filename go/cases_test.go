@@ -146,6 +146,7 @@ func TestPeople(t *testing.T) {
 		Person   struct {
 			Subject, Email, Name string
 			Username, Session    *string
+			Language             string
 			With                 []string
 		}
 	}](t, "people") {
@@ -156,7 +157,7 @@ func TestPeople(t *testing.T) {
 		if who.Subject != c.Person.Subject || who.Email != c.Person.Email || who.Name != c.Person.Name {
 			t.Errorf("%s: %+v, want %+v", c.Name, who, c.Person)
 		}
-		if s := c.Person.Session; s != nil && (who.Session != *s || who.Username != *c.Person.Username || !slices.Equal(who.With, c.Person.With)) {
+		if s := c.Person.Session; s != nil && (who.Session != *s || who.Username != *c.Person.Username || who.Language != c.Person.Language || !slices.Equal(who.With, c.Person.With)) {
 			t.Errorf("%s: %+v, want %+v", c.Name, who, c.Person)
 		}
 	}

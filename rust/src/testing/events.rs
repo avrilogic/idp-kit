@@ -351,6 +351,7 @@ pub(super) fn signs_in(
                 username: text("preferred_username"),
                 email: text("email"),
                 email_verified: claims["email_verified"] == true,
+                language: text("locale"),
             }),
         });
     let sid = random();

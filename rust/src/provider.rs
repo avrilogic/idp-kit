@@ -166,6 +166,7 @@ impl Provider {
             login: Login::Secret(settings.client_secret),
             issuer: issuer.clone(),
             lost: None,
+            ca: None,
         };
         Ok(Provider::over(Arc::new(way), issuer, settings.redirect))
     }

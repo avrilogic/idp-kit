@@ -21,9 +21,11 @@ in [`jean/idp`](https://code.jeanavril.com/jean/idp).
   `cases/guard.json` (`machines`, `resources`); the contract is `specs/006-machines-and-agents/contracts/http.md` in `jean/idp`.
 - Another program that comes for itself: what it signs is in `key.rs` and `internal/web/key.go`, who comes with it in `guard/program.rs` and `guard/program.go`, with their cases in
   `cases/programs.json`; the plan is `specs/016-service-identity/plan.md` in `jean/idp`.
+- What idp asks a program over a channel is in `channel`, with its cases in `cases/channel.json`; the contract is `specs/017-settings-of-programs/contracts/channel.md` in `jean/idp`.
+  `proto/` has copies of its files; `proto/buf.gen.yaml` says how the code comes out of them, for Go checked in, for Rust from `rust/channel.binpb`.
 - The kit knows the protocol. No accounts, cookies, pages, stores or settings from the environment: that is where projects differ. For each store there is a
   port of two functions.
-- Few dependencies: `go-jose` in Go, `reqwest` and `jsonwebtoken` in Rust. Look up the newest version before adding or raising one.
+- Few dependencies: `go-jose` in Go, `reqwest` and `jsonwebtoken` in Rust; for the channel Connect, in Rust behind a feature. Look up the newest version before adding or raising one.
 - Secrets cannot be printed; a type that holds one gets a test.
 - `Refusal.reason` may hold parts from outside: short, one line, never for the page.
 - Docs, comments and names in English. No secrets in the repo; tests make their own keys.

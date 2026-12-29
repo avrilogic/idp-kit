@@ -79,5 +79,7 @@ Signed in means signed in at idp ([how](../docu/use.md#confirmed-a-second-leg-an
 
 For accounts that idp keeps ([how](../docu/use.md#accounts-that-idp-keeps)), the program's own page can take the password, `provider.SignInHere(ctx, idpkit.Typing{…})`, and change it, `provider.ChangePassword(ctx, idpkit.Change{…})`. `idpkit.ToMove(…)` and `idpkit.ToSeparate(subject)` are wishes for `Begin`.
 
-Package `idpkit`; the only dependency is `go-jose`. Tests: `idpkit/oidctest`.
+What the program tells people can be set at idp ([how](../docu/use.md#what-it-tells-people-set-at-idp)): `channel.Keep(ctx, idp, channel.Program{Notifications: settings}, log)`.
+
+Package `idpkit`; the only dependency is `go-jose`, and Connect for the package `channel`. Tests: `idpkit/oidctest`.
 What the service has to do itself: `docu/use.md` in the repository.

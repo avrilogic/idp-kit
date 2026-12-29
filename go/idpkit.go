@@ -170,6 +170,9 @@ type Person struct {
 	// Username is what they sign in with there, if the provider says it. It can
 	// change hands.
 	Username string
+	// Language is what they read, such as "de" or "pt-BR", if they told the
+	// provider.
+	Language string
 	// SignedIn: keep it with the session, the guard asks for it.
 	SignedIn SignedIn
 	// Session is the name (sid) of the session at the provider that this sign-in

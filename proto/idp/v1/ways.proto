@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package idp.v1;
+
+// When a mail comes. idp and its programs use the same words
+// (ChannelService). idp-kit has a copy of this file.
+enum MailWay {
+  MAIL_WAY_UNSPECIFIED = 0;
+  MAIL_WAY_AT_ONCE = 1;
+  // One mail in the morning with everything since the last one.
+  MAIL_WAY_DAILY = 2;
+  MAIL_WAY_NEVER = 3;
+}
+
+enum WaysPreset {
+  WAYS_PRESET_UNSPECIFIED = 0;
+  // By mail at once only what cannot wait.
+  WAYS_PRESET_QUIET = 1;
+  // Everything by mail, at once.
+  WAYS_PRESET_ALL = 2;
+  WAYS_PRESET_OWN = 3;
+}

@@ -30,6 +30,8 @@
 //! With [idp](https://code.jeanavril.com/jean/idp) a program can connect itself,
 //! by one line instead of all these settings: [`Idp`].
 
+#[cfg(feature = "channel")]
+pub mod channel;
 pub mod guard;
 mod idp;
 mod key;
@@ -224,6 +226,8 @@ pub struct Person {
     /// What they sign in with there, if the provider says it. It can change
     /// hands.
     pub username: Option<String>,
+    /// What they read, such as `de` or `pt-BR`, if they told the provider.
+    pub language: Option<String>,
     /// Keep it with the session: the guard asks for it.
     pub signed_in: SignedIn,
     /// The name (`sid`) of the session at the provider that this sign-in belongs

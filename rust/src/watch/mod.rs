@@ -128,6 +128,9 @@ pub struct Claims {
     /// Whether it is confirmed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub email_verified: bool,
+    /// What they read, such as `de` or `pt-BR`.
+    #[serde(rename = "locale", skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 impl Claims {
@@ -138,6 +141,7 @@ impl Claims {
             username: short(self.username),
             email: short(self.email),
             email_verified: self.email_verified,
+            language: short(self.language),
         }
     }
 }
@@ -354,6 +358,7 @@ impl Watch {
                 username: person.username.clone(),
                 email: person.email.clone(),
                 email_verified: person.email.is_some(),
+                language: person.language.clone(),
             },
         };
         let Inner { kept, clock, .. } = &*self.inner;

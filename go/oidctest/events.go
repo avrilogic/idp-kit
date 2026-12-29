@@ -258,7 +258,7 @@ func (p *Provider) signsIn(q url.Values) string {
 		text := func(name string) string { s, _ := claims[name].(string); return s }
 		verified, _ := claims["email_verified"].(bool)
 		w.accounts[sub] = &account{state: "open", claims: &watch.Claims{
-			Name: text("name"), Username: text("preferred_username"), Email: text("email"), EmailVerified: verified,
+			Name: text("name"), Username: text("preferred_username"), Email: text("email"), EmailVerified: verified, Language: text("locale"),
 		}}
 	}
 	sid := web.Random()

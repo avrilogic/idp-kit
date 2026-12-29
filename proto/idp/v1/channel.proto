@@ -1,0 +1,136 @@
+syntax = "proto3";
+
+package idp.v1;
+
+import "idp/v1/ways.proto";
+
+// ChannelService is for programs, at the internal address, with a token of
+// their own for the scope `channel`
+// (specs/017-settings-of-programs/contracts/channel.md). idp-kit has a copy of
+// this file.
+service ChannelService {
+  // Open keeps a channel between a program and idp, for as long as its token is
+  // good: idp asks, and the program answers. Needs HTTP/2.
+  rpc Open(stream OpenRequest) returns (stream OpenResponse);
+}
+
+// What a program says. Without any of these it is something newer, to be
+// ignored.
+message OpenRequest {
+  oneof what {
+    // The first message, and only the first.
+    Hello hello = 1;
+    Answer answer = 2;
+    Beat beat = 3;
+  }
+}
+
+// What idp says.
+message OpenResponse {
+  oneof what {
+    // The answer to Hello.
+    Welcome welcome = 1;
+    Question question = 2;
+    Beat beat = 3;
+  }
+}
+
+message Hello {
+  // What the program can be asked.
+  repeated Subject subjects = 1;
+}
+
+enum Subject {
+  SUBJECT_UNSPECIFIED = 0;
+  // What it tells people, and on which ways.
+  SUBJECT_NOTIFICATIONS = 1;
+}
+
+message Welcome {}
+
+// Says that the channel lives: every 20 seconds, from both sides. Whoever hears
+// nothing for 60 seconds takes it for dead.
+message Beat {}
+
+message Question {
+  // Goes back with the answer.
+  uint64 number = 1;
+  // Whom it is about, as `sub` in tokens. Only people who use the program.
+  string account = 2;
+  // The language that they read (BCP 47); empty: they did not say.
+  string language = 3;
+  oneof ask {
+    AskWays ways = 4;
+    AskPreset preset = 5;
+    AskWay way = 6;
+  }
+}
+
+// How do its notifications go?
+message AskWays {}
+
+// Change all kinds at once. The answer is how they go then.
+message AskPreset {
+  WaysPreset preset = 1;
+}
+
+// Change one kind. The answer is how they go then.
+message AskWay {
+  string kind = 1;
+  bool listed = 2;
+  MailWay mail = 3;
+}
+
+message Answer {
+  uint64 number = 1;
+  // Neither: the program does not know this question.
+  oneof what {
+    ProgramWays ways = 2;
+    Refusal refusal = 3;
+  }
+}
+
+message Refusal {
+  RefusalCode code = 1;
+  // For people; counts with NOT_ALLOWED.
+  string text = 2;
+}
+
+enum RefusalCode {
+  REFUSAL_CODE_UNSPECIFIED = 0;
+  // Nobody there belongs to this account.
+  REFUSAL_CODE_NO_ACCOUNT = 1;
+  // The rules of the program do not allow it, e.g. because it guards the
+  // account.
+  REFUSAL_CODE_NOT_ALLOWED = 2;
+  // Something is broken there.
+  REFUSAL_CODE_NOT_NOW = 3;
+}
+
+// What a program tells somebody, and on which ways. Everything in words is one
+// line of plain text.
+message ProgramWays {
+  WaysPreset preset = 1;
+  // The kinds that leave a choice, and that this person can hear of.
+  repeated ProgramWay ways = 2;
+  // What always comes, in words.
+  repeated string always = 3;
+  // It has no mail server, so nothing comes by mail.
+  bool without_mail = 4;
+  // Its own page for all this, as a path.
+  string page = 5;
+}
+
+message ProgramWay {
+  // Its name in the program, for AskWay.
+  string kind = 1;
+  string name = 2;
+  string text = 3;
+  // Kinds with the same heading stand together; empty: without one.
+  string heading = 4;
+  // Whether it is in the list in the program.
+  bool listed = 5;
+  MailWay mail = 6;
+  // What there is to choose from.
+  repeated MailWay mails = 7;
+}

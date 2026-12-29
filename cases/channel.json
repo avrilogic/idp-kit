@@ -1,0 +1,84 @@
+{
+  "program": {
+    "preset": "quiet",
+    "ways": [
+      {
+        "kind": "comments",
+        "name": "Comments",
+        "text": "Somebody writes under your note",
+        "heading": "Your notes",
+        "listed": true,
+        "mail": "daily",
+        "mails": ["at_once", "daily", "never"]
+      },
+      { "kind": "storage", "name": "Storage", "text": "", "heading": "", "listed": false, "mail": "at_once", "mails": ["at_once", "daily"] }
+    ],
+    "always": ["Your notebook is moved or deleted"],
+    "without_mail": true,
+    "page": "/settings/notifications"
+  },
+  "asked": [
+    {
+      "name": "how they go",
+      "question": { "number": "1", "account": "ada", "language": "de", "ways": {} },
+      "hears": "ways of ada in de",
+      "answer": {
+        "number": "1",
+        "ways": {
+          "preset": "WAYS_PRESET_QUIET",
+          "ways": [
+            {
+              "kind": "comments",
+              "name": "Comments",
+              "text": "Somebody writes under your note",
+              "heading": "Your notes",
+              "listed": true,
+              "mail": "MAIL_WAY_DAILY",
+              "mails": ["MAIL_WAY_AT_ONCE", "MAIL_WAY_DAILY", "MAIL_WAY_NEVER"]
+            },
+            { "kind": "storage", "name": "Storage", "mail": "MAIL_WAY_AT_ONCE", "mails": ["MAIL_WAY_AT_ONCE", "MAIL_WAY_DAILY"] }
+          ],
+          "always": ["Your notebook is moved or deleted"],
+          "withoutMail": true,
+          "page": "/settings/notifications"
+        }
+      }
+    },
+    {
+      "name": "all of them by mail",
+      "question": { "number": "2", "account": "ada", "preset": { "preset": "WAYS_PRESET_ALL" } },
+      "hears": "all for ada in ",
+      "says": "no account",
+      "answer": { "number": "2", "refusal": { "code": "REFUSAL_CODE_NO_ACCOUNT" } }
+    },
+    {
+      "name": "one of them",
+      "question": { "number": "3", "account": "ada", "way": { "kind": "comments", "listed": true, "mail": "MAIL_WAY_NEVER" } },
+      "hears": "comments for ada in : true, never",
+      "says": "not allowed",
+      "answer": { "number": "3", "refusal": { "code": "REFUSAL_CODE_NOT_ALLOWED", "text": "this guards your notebook" } }
+    },
+    {
+      "name": "something is broken in the program",
+      "question": { "number": "4", "account": "ada", "way": { "kind": "storage", "mail": "MAIL_WAY_DAILY" } },
+      "hears": "storage for ada in : false, daily",
+      "says": "broken",
+      "answer": { "number": "4", "refusal": { "code": "REFUSAL_CODE_NOT_NOW" } }
+    },
+    {
+      "name": "a newer idp has another preset",
+      "question": { "number": "5", "account": "ada", "preset": { "preset": 9 } },
+      "answer": { "number": "5" }
+    },
+    {
+      "name": "a newer idp has another way for mails",
+      "question": { "number": "6", "account": "ada", "way": { "kind": "comments", "mail": 9 } },
+      "answer": { "number": "6" }
+    },
+    {
+      "name": "a newer idp asks something else",
+      "question": { "number": "7", "account": "ada" },
+      "answer": { "number": "7" }
+    }
+  ]
+}

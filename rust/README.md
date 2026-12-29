@@ -89,5 +89,5 @@ Signed in means signed in at idp ([how](../docu/use.md#confirmed-a-second-leg-an
 
 For accounts that idp keeps ([how](../docu/use.md#accounts-that-idp-keeps)), the program's own page can take the password, `provider.sign_in_here(Typing { … })`, and change it, `provider.change_password(Change { … })`. `Wish::Move(…)` and `Wish::Separate { subject }` are for `begin`.
 
-`reqwest` and `jsonwebtoken` on `aws-lc-rs`, no OpenSSL. Feature `testing`: a provider for tests.
+`reqwest` and `jsonwebtoken` on `aws-lc-rs`, no OpenSSL. Feature `testing`: a provider for tests. Feature `channel`: [people set at idp what the program tells them](../docu/use.md#what-it-tells-people-set-at-idp); it brings `connectrpc` along.
 What the service has to do itself: `docu/use.md` in the repository.

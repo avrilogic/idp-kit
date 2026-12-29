@@ -2,6 +2,14 @@
 
 What each version of idp-kit brings, for Go and Rust alike. What the numbers mean: [docu/publishing.md](docu/publishing.md#versions).
 
+## Unreleased
+
+Nothing to do for whoever comes from 1.2, unless a program builds a `Person` or `Claims` of its own in Rust: they have one field more.
+
+- **What a program tells people can be set at idp:** the program keeps a channel open, and idp asks over it when somebody looks at the page with all their programs. The settings and the
+  rules stay in the program ([how](docu/use.md#what-it-tells-people-set-at-idp)). Package `channel` in Go, feature `channel` in Rust. Needs an idp with channels, and is quiet with an older one
+- **The language that somebody reads**, if they told idp: `language` / `Language` in the person and in the claims of the watch
+
 ## 1.2.0 — 2026-12-28
 
 Nothing to do for whoever comes from 1.1.

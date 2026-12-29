@@ -21,6 +21,8 @@ name = "idp_kit"
 [features]
 # A provider for tests: a real server on this machine that misbehaves on request.
 testing = ["dep:axum"]
+# A channel that idp asks the program over: Connect, and HTTP/2 for it.
+channel = ["dep:buffa", "dep:connectrpc", "dep:connectrpc-build", "dep:http", "reqwest/http2"]
 
 [dependencies]
 # Makes the program's own key. It is there anyway: TLS and signatures use it.
@@ -38,8 +40,17 @@ tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 url = "2"
 
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }
+buffa = { version = "0.9", optional = true, features = ["json"] }
+connectrpc = { version = "0.10", optional = true, default-features = false, features = ["json"] }
+http = { version = "1", optional = true }
+
+[build-dependencies]
+connectrpc-build = { version = "0.10", optional = true }
 
 [dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio"] }
+connectrpc = { version = "0.10", default-features = false, features = ["axum", "json", "server"] }
+futures = "0.3"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "test-util"] }

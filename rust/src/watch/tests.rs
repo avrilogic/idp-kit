@@ -597,6 +597,7 @@ async fn accounts() {
         username: None,
         email: Some("ada@example.org".into()),
         email_verified: true,
+        language: None,
     };
     assert_eq!(p.watch.claims(&who.subject), Some(ada));
     let renamed = Claims {

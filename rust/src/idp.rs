@@ -676,9 +676,11 @@ impl<S: KeyStore> Worker<S> {
                 // Another way only if it is one: a provider remembers things.
                 if !same {
                     let line = Line::kept(&now.line)?;
+                    let own = !now.ca.is_empty();
                     let way = Arc::new(Way {
                         public: false,
                         http: trusting(&now.ca)?,
+                        ca: own.then(|| web::authority(&now.ca)).transpose()?,
                         at: line.at,
                         id: now.client_id.clone(),
                         login: Login::Key(Arc::new(OwnKey::read(&now.key)?)),

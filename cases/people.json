@@ -7,7 +7,7 @@
   { "name": "no name", "switches": { "claims": { "sub": "1", "name": null } }, "person": { "subject": "1", "email": "ada@example.org", "name": "" } },
   { "name": "no name, but a user name", "switches": { "claims": { "sub": "1", "name": null, "preferred_username": "ada" } }, "person": { "subject": "1", "email": "ada@example.org", "name": "ada" } },
   { "name": "a name with line breaks", "switches": { "claims": { "sub": "1", "name": " Ada\r\nLovelace\u0007 " } }, "person": { "subject": "1", "email": "ada@example.org", "name": "AdaLovelace" } },
-  { "name": "the session and the ways", "switches": { "claims": { "sub": "1", "sid": "s-1", "amr": ["swk", "user"], "preferred_username": "ada" } }, "person": { "subject": "1", "email": "ada@example.org", "name": "Ada", "username": "ada", "session": "s-1", "with": ["swk", "user"] } },
+  { "name": "the session and the ways", "switches": { "claims": { "sub": "1", "sid": "s-1", "amr": ["swk", "user"], "preferred_username": "ada", "locale": "pt-BR" } }, "person": { "subject": "1", "email": "ada@example.org", "name": "Ada", "username": "ada", "language": "pt-BR", "session": "s-1", "with": ["swk", "user"] } },
   { "name": "no session and no ways", "switches": { "claims": { "sub": "1", "sid": null, "amr": null } }, "person": { "subject": "1", "email": "ada@example.org", "name": "Ada", "username": "", "session": "", "with": [] } },
   { "name": "other claims that look alike", "switches": { "claims": { "sub": "1", "Sub": "2", "EMAIL": "eve@example.org", "Name": "Eve" } }, "person": { "subject": "1", "email": "ada@example.org", "name": "Ada" } }
 ]

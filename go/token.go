@@ -92,7 +92,7 @@ func (t *token) read(keys []jose.JSONWebKey, issuer, clientID string, trip Trip,
 	}
 	who := Person{
 		Issuer: issuer, Subject: text("sub"), Name: web.Clean(text("name")), Username: web.Clean(text("preferred_username")),
-		Session: text("sid"), Purpose: trip.Purpose,
+		Language: web.Clean(text("locale")), Session: text("sid"), Purpose: trip.Purpose,
 	}
 	with, _ := c["amr"].([]any)
 	for _, one := range with {

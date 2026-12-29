@@ -56,6 +56,8 @@ pub struct Typing {
 
 /// What came of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// One at a time, and a box would change what programs match on.
+#[allow(clippy::large_enum_variant)]
 pub enum Typed {
     /// They are here.
     Person {

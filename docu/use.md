@@ -521,6 +521,41 @@ sequenceDiagram
 - With several processes that share the work, each remembers only the proofs that it has seen itself. Who reads one on its way could use it a second time at another one, within its minute: so https, also inside.
 - The clocks of the two may differ by a minute. More than that is refused, and the reason says so.
 
+## What it tells people, set at idp
+
+Needs idp from the version with channels on, and a [connection by one line](#connecting-with-idp-by-one-line). People can set at idp what each of their programs tells them, on one page.
+The program keeps the settings, its rules and its own page; idp asks it when somebody looks, and keeps nothing of it.
+
+```mermaid
+sequenceDiagram
+    participant P as Program
+    participant I as idp
+    participant B as Page at idp
+    P->>I: opens a channel, and keeps it open
+    B->>I: Ada looks at her settings
+    I->>P: ways(Ada)
+    P-->>B: comments once a day, storage at once …
+    B->>I: comments: never
+    I->>P: choose(Ada, "comments", listed, never)
+    P-->>B: how they go now, or "this guards your notebook"
+```
+
+1. **Three functions**, `Notifications` in both languages: how they go (`ways`), change all at once (`choose_preset` / `ChoosePreset`), change one kind (`choose` / `Choose`). They lead to
+   what the program's own page uses. Each returns how things are afterwards.
+2. **Keep the channel**, beside the guard and the watch: `Channel::keep(&idp, Program::default().notifications(settings), log)` in Rust, with the feature `channel`, as long as the value lives;
+   `channel.Keep(ctx, idp, channel.Program{Notifications: settings}, log)` in Go, until `ctx` ends.
+
+- **Whom it is about** is `account`, the `subject` of a person. Nobody here with it: `No::Account` / `channel.ErrNoAccount`.
+- **The rules stay here.** Whoever sits at an open session at idp may be a thief: what guards an account cannot be switched off, there as little as here. `No::Allowed("…")` /
+   `channel.NotAllowed("…")` says why, in the words of the program. What always comes stands in `always`, in words, and not among the kinds.
+- **Words** are plain text of one line: a name up to 60 characters, a sentence up to 200. `language` says what the person reads; a program that does not speak it takes its own.
+- **Three seconds** for an answer, and several questions may come at once.
+- **It needs no open door.** The program calls idp, over HTTP/2 at its internal address. A proxy in between must let HTTP/2 through.
+- The channel ends every ten minutes, with its token, and the next one is there before anybody notices. Without one, idp says that the program is not reached. Everything else goes on.
+- An older idp says that it has no channels. That stands in the log once, and it is asked again every ten minutes.
+
+`person.language` after signing in, and `language` among the claims of the watch, are what somebody has chosen at idp. Ask for the scope `profile`.
+
 ## Tests
 
 Both packages bring a provider for tests, a real server that misbehaves on request: `oidctest` in Go, the feature `testing` in Rust.

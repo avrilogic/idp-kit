@@ -184,6 +184,7 @@ pub(crate) fn read(
         email: some(text("email").to_owned()).filter(|_| confirmed),
         name: some(clean(text("name"))).or_else(|| username.clone()),
         username,
+        language: some(clean(text("locale"))),
         session: text("sid").to_owned(),
         with: with.filter_map(|s| s.as_str().map(clean)).collect(),
         signed_in: SignedIn {
