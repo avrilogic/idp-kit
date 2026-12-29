@@ -448,7 +448,11 @@ async fn with_settings_of_its_own() {
     // One way for good, so the next channel goes the same.
     drop(idp.next().await);
     assert_eq!(idp.next().await.auth, "Bearer t2");
-    for (address, secret) in [("", "s"), (&*idp.at, ""), ("http://idp.example.org:8861", "s")] {
+    for (address, secret) in [
+        ("", "s"),
+        (&*idp.at, ""),
+        ("http://idp.example.org:8861", "s"),
+    ] {
         let wrong = settings(address, secret);
         assert!(Channel::start(wrong, program.clone()).is_err(), "{address}");
     }
