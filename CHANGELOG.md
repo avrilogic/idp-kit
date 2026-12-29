@@ -2,7 +2,7 @@
 
 What each version of idp-kit brings, for Go and Rust alike. What the numbers mean: [docu/publishing.md](docu/publishing.md#versions).
 
-## Unreleased
+## 1.3.0 — 2026-12-29
 
 Nothing to do for whoever comes from 1.2, unless a program builds a `Person` or `Claims` of its own in Rust: they have one field more.
 
