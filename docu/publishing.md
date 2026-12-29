@@ -22,7 +22,7 @@ Which idp a version needs is in the changelog. The kit's number and idp's are in
 
 ```sh
 GOPROXY=https://code.jeanavril.com/api/packages/jean/go,https://proxy.golang.org,direct \
-GONOSUMDB=code.jeanavril.com go get code.jeanavril.com/jean/idp-kit/go@v1.3.0
+GONOSUMDB=code.jeanavril.com go get code.jeanavril.com/jean/idp-kit/go@v1.4.0
 ```
 
 **Rust.** `.cargo/config.toml` of the project:
