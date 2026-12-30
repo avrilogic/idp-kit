@@ -346,7 +346,7 @@ Give `watch::Program::gone` / `watch.Program.Gone`. It gets the `subject` and do
 - Several processes of a program may be told at the same moment, and one of them more than once.
 - An account that was only connected, and is kept by the program: it belongs to the program and has its own password. Then separating it is all there is to do.
 - Give `accounts` as well. By that idp hears who is cleared up after, and shows its administrators where somebody still is. Without it idp cannot tell, and an administrator has to look in the program.
-- **An old backup of the program** brings back whoever was deleted since. An idp that remembers them (after 1.3) says once more that they are gone, and `gone` is called once more. With an older one they
+- **An old backup of the program** brings back whoever was deleted since. idp 1.4 and newer says once more that they are gone, and `gone` is called once more. With an older one they
   are not known, and stay.
 - Copies that the kit does not know of stay the program's own affair: logs, files, backups. The kit itself forgets name and address with the first word of idp.
 - A program that leaves it out goes on as before: the account is closed for good, and what it has of the person stays. Whoever was gone before the program could clear up is told when it can.
