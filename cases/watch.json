@@ -213,6 +213,13 @@
       {"now": 1000003, "heard": {"epoch": 8, "last": 4, "events": [{"id": "f4", "number": 4, "type": "account-purged", "sub": "ada"}]}, "ack": ["f4"]},
       {"now": 1000003, "left": ["ada"]}
     ], "then": {"epoch": 8, "number": 4}},
+    {"says": "gone, cleared up after and forgotten; an old backup of the program brings them back, and idp says gone once more", "steps": [
+      {"now": 1000001, "heard": {"epoch": 7, "last": 11, "events": [{"id": "e11", "number": 11, "type": "account-purged", "sub": "ada"}]}, "ack": ["e11"]},
+      {"now": 1000001, "done": "ada"},
+      {"now": 1000002, "asked": {"at": 1000002, "stream": "st", "number": 11, "all": true}, "picture": {"stream": "st", "epoch": 7, "number": 11, "accounts": [{"sub": "bob", "state": "open"}]}},
+      {"now": 1000003, "asked": {"at": 1000003, "stream": "st", "number": 11, "all": true}, "picture": {"stream": "st", "epoch": 7, "number": 11, "accounts": [{"sub": "ada", "state": "gone"}, {"sub": "bob", "state": "open"}]}},
+      {"now": 1000003, "left": ["ada"]}
+    ], "then": {"accounts": {"ada": "gone", "bob": "open"}}},
     {"says": "an earlier version kept that somebody is gone, and nobody has cleared up", "steps": [
       {"now": 1000001, "found": {"number": 11, "accounts": {"ada": {"state": "gone", "number": 11}, "bob": {"state": "gone", "number": 9, "done": true}}}},
       {"now": 1000001, "left": ["ada"]}
