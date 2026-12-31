@@ -79,6 +79,48 @@
       "name": "a newer idp asks something else",
       "question": { "number": "7", "account": "ada" },
       "answer": { "number": "7" }
+    },
+    {
+      "name": "it shows news on devices, and somebody has two",
+      "devices": { "count": 2, "show": ["storage"] },
+      "question": { "number": "9", "account": "ada", "ways": {} },
+      "hears": "ways of ada in ",
+      "answer": {
+        "number": "9",
+        "ways": {
+          "preset": "WAYS_PRESET_QUIET",
+          "ways": [
+            {
+              "kind": "comments",
+              "name": "Comments",
+              "text": "Somebody writes under your note",
+              "heading": "Your notes",
+              "listed": true,
+              "mail": "MAIL_WAY_DAILY",
+              "mails": ["MAIL_WAY_AT_ONCE", "MAIL_WAY_DAILY", "MAIL_WAY_NEVER"]
+            },
+            { "kind": "storage", "name": "Storage", "mail": "MAIL_WAY_AT_ONCE", "mails": ["MAIL_WAY_AT_ONCE", "MAIL_WAY_DAILY"], "push": true }
+          ],
+          "always": ["Your notebook is moved or deleted"],
+          "withoutMail": true,
+          "page": "/settings/notifications",
+          "withPush": true,
+          "devices": 2
+        }
+      }
+    },
+    {
+      "name": "one kind on the devices",
+      "devices": { "count": 0, "show": [] },
+      "question": { "number": "10", "account": "ada", "language": "de", "push": { "kind": "comments", "push": true } },
+      "hears": "comments for ada in de: push true",
+      "says": "not allowed",
+      "answer": { "number": "10", "refusal": { "code": "REFUSAL_CODE_NOT_ALLOWED", "text": "this guards your notebook" } }
+    },
+    {
+      "name": "one kind on the devices, and the program has none",
+      "question": { "number": "11", "account": "ada", "push": { "kind": "comments", "push": true } },
+      "answer": { "number": "11", "refusal": { "code": "REFUSAL_CODE_NOT_ALLOWED", "text": "this program shows nothing on devices" } }
     }
   ]
 }

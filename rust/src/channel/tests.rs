@@ -25,6 +25,7 @@ use crate::{Line, Secret};
 #[derive(Clone, Default)]
 struct FieldNotes {
     ways: Ways,
+    devices: Option<Devices>,
     says: String,
     heard: Arc<Mutex<String>>,
 }
@@ -72,6 +73,33 @@ impl Notifications for FieldNotes {
         let (who, mail) = (&who.account, low(mail));
         self.hear(format!("{kind} for {who} in {language}: {on}, {mail}"))
     }
+
+    async fn devices(&self, _: &Person) -> Result<Option<Devices>, No> {
+        Ok(self.devices.clone())
+    }
+
+    async fn choose_push(&self, who: &Person, kind: &str, push: bool) -> Result<Ways, No> {
+        let language = who.language.as_deref().unwrap_or_default();
+        let who = &who.account;
+        self.hear(format!("{kind} for {who} in {language}: push {push}"))
+    }
+}
+
+/// The same without devices, as programs were before there was such a thing.
+struct Plain(FieldNotes);
+
+impl Notifications for Plain {
+    async fn ways(&self, who: &Person) -> Result<Ways, No> {
+        self.0.ways(who).await
+    }
+
+    async fn choose_preset(&self, who: &Person, preset: Preset) -> Result<Ways, No> {
+        self.0.choose_preset(who, preset).await
+    }
+
+    async fn choose(&self, who: &Person, kind: &str, on: bool, mail: Mail) -> Result<Ways, No> {
+        self.0.choose(who, kind, on, mail).await
+    }
 }
 
 #[derive(Deserialize)]
@@ -101,8 +129,15 @@ struct HasWay {
 }
 
 #[derive(Deserialize)]
+struct HasDevices {
+    count: u32,
+    show: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct Case {
     name: String,
+    devices: Option<HasDevices>,
     question: Value,
     #[serde(default)]
     hears: String,
@@ -146,10 +181,17 @@ async fn cases() {
     for case in cases.asked {
         let notes = FieldNotes {
             ways: ways.clone(),
+            devices: case.devices.map(|d| Devices {
+                count: d.count,
+                show: d.show,
+            }),
             says: case.says,
             ..Default::default()
         };
-        let program = Program::default().notifications(notes.clone());
+        let program = match &notes.devices {
+            Some(_) => Program::default().notifications(notes.clone()),
+            None => Program::default().notifications(Plain(notes.clone())),
+        };
         let question = serde_json::from_value(case.question).unwrap();
         let (got, trouble) = program.answer(question).await;
         let want: pb::Answer = serde_json::from_value(case.answer).unwrap();

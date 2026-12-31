@@ -63,6 +63,7 @@ message Question {
     AskWays ways = 4;
     AskPreset preset = 5;
     AskWay way = 6;
+    AskPush push = 7;
   }
 }
 
@@ -79,6 +80,13 @@ message AskWay {
   string kind = 1;
   bool listed = 2;
   MailWay mail = 3;
+}
+
+// Change whether the devices of the person show one kind. The answer is how all
+// go then. Only for a program that has said `with_push`.
+message AskPush {
+  string kind = 1;
+  bool push = 2;
 }
 
 message Answer {
@@ -119,6 +127,10 @@ message ProgramWays {
   bool without_mail = 4;
   // Its own page for all this, as a path.
   string page = 5;
+  // It can show news on phones and browsers as well, also when no page is open.
+  bool with_push = 6;
+  // So many of them this person has signed up there.
+  uint32 devices = 7;
 }
 
 message ProgramWay {
@@ -133,4 +145,6 @@ message ProgramWay {
   MailWay mail = 6;
   // What there is to choose from.
   repeated MailWay mails = 7;
+  // The devices show it; counts with `with_push`.
+  bool push = 8;
 }

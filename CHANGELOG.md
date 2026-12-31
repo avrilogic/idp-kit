@@ -2,6 +2,13 @@
 
 What each version of idp-kit brings, for Go and Rust alike. What the numbers mean: [docu/publishing.md](docu/publishing.md#versions).
 
+## 1.6.0 (not published yet)
+
+Nothing to do for whoever comes from 1.5.
+
+- **What phones and browsers show can be set at idp**, for programs that show their news there by themselves: `Notifications::devices` and `choose_push` in Rust, the interface
+  `channel.WithDevices` in Go ([how](docu/use.md#what-it-tells-people-set-at-idp)). Without them everything is as before, and so it is with an idp that does not know them yet
+
 ## 1.5.0 — 2026-12-30
 
 Nothing to do for whoever comes from 1.4.

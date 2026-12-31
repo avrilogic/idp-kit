@@ -583,6 +583,9 @@ sequenceDiagram
    `channel.Keep(ctx, idp, channel.Program{Notifications: settings}, log)` in Go, until `ctx` ends.
    Without a [connection by one line](#connecting-with-idp-by-one-line) it is `Channel::start` / `channel.Start`, with idp's **internal** address, client id and secret as for signing in, and the
    certificate of idp's own CA (`idp backchannel ca`).
+3. **Phones and browsers**, only if the program shows news there by itself, also when no page is open: `devices` says how many this person has signed up and which kinds they show,
+   `choose_push` changes that for one kind. In Rust both are functions of `Notifications` that have an answer already, *none*; in Go they are the interface `channel.WithDevices`, which the same
+   value has as well. Signing one up stays on the program's own page: a browser asks for each address by itself. idp learns the number, and shows the column only from the version after 1.4 on.
 
 - **Whom it is about** is `account`, the `subject` of a person. Nobody here with it: `No::Account` / `channel.ErrNoAccount`.
 - **The rules stay here.** Whoever sits at an open session at idp may be a thief: what guards an account cannot be switched off, there as little as here. `No::Allowed("…")` /

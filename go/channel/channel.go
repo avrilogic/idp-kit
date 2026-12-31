@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	idpkit "code.jeanavril.com/jean/idp-kit/go"
@@ -58,6 +59,28 @@ type Notifications interface {
 	// as on the program's own page: what guards an account stays as it is.
 	Choose(ctx context.Context, who Person, kind string, listed bool, mail Mail) (Ways, error)
 }
+
+// WithDevices is for the Notifications of a program that shows news on phones
+// and browsers as well, also when no page is open.
+type WithDevices interface {
+	Notifications
+	// Devices says what those of this person show. idp asks for it with each
+	// answer.
+	Devices(ctx context.Context, who Person) (Devices, error)
+	// ChoosePush changes whether the devices show one kind, and says how all go
+	// then.
+	ChoosePush(ctx context.Context, who Person, kind string, push bool) (Ways, error)
+}
+
+// Devices are the phones and browsers that show news by themselves.
+type Devices struct {
+	// Count: so many this person has signed up in the program.
+	Count uint32
+	// Show are the kinds that they show, each as in Way.Kind.
+	Show []string
+}
+
+const noDevices = NotAllowed("this program shows nothing on devices")
 
 // ErrNoAccount: nobody in the program belongs to this account.
 var ErrNoAccount = errors.New("nobody here belongs to this account")
@@ -149,11 +172,15 @@ func named[W ~string, P comparable](words map[W]P, wanted P) (W, bool) {
 	return "", false
 }
 
-func (w Ways) message() *pb.ProgramWays {
+func (w Ways) message(d *Devices) *pb.ProgramWays {
 	m := &pb.ProgramWays{Preset: presets[w.Preset], Always: w.Always, WithoutMail: w.WithoutMail, Page: w.Page}
+	if d != nil {
+		m.WithPush, m.Devices = true, d.Count
+	}
 	for _, one := range w.Ways {
 		way := &pb.ProgramWay{
 			Kind: one.Kind, Name: one.Name, Text: one.Text, Heading: one.Heading, Listed: one.Listed, Mail: mails[one.Mail],
+			Push: d != nil && slices.Contains(d.Show, one.Kind),
 		}
 		for _, mail := range one.Mails {
 			way.Mails = append(way.Mails, mails[mail])
@@ -174,12 +201,12 @@ func (p Program) subjects() (all []pb.Subject) {
 // the question: idp is newer.
 func (p Program) answer(ctx context.Context, q *pb.Question, log *slog.Logger) *pb.Answer {
 	a := &pb.Answer{Number: q.GetNumber()}
-	ways, known, err := p.ask(ctx, q)
+	ways, devices, known, err := p.ask(ctx, q)
 	var no NotAllowed
 	switch {
 	case !known:
 	case err == nil:
-		a.What = &pb.Answer_Ways{Ways: ways.message()}
+		a.What = &pb.Answer_Ways{Ways: ways.message(devices)}
 	case errors.Is(err, ErrNoAccount):
 		a.What = refusal(pb.RefusalCode_REFUSAL_CODE_NO_ACCOUNT, "")
 	case errors.As(err, &no):
@@ -195,7 +222,7 @@ func refusal(code pb.RefusalCode, text string) *pb.Answer_Refusal {
 	return &pb.Answer_Refusal{Refusal: &pb.Refusal{Code: code, Text: text}}
 }
 
-func (p Program) ask(ctx context.Context, q *pb.Question) (ways Ways, known bool, err error) {
+func (p Program) ask(ctx context.Context, q *pb.Question) (ways Ways, devices *Devices, known bool, err error) {
 	// It is not on a goroutine of the program, where a panic would be its own.
 	defer func() {
 		if r := recover(); r != nil {
@@ -204,26 +231,34 @@ func (p Program) ask(ctx context.Context, q *pb.Question) (ways Ways, known bool
 	}()
 	n, who := p.Notifications, Person{Account: q.GetAccount(), Language: web.Clean(q.GetLanguage())}
 	if n == nil {
-		return Ways{}, false, nil
+		return Ways{}, nil, false, nil
 	}
+	with, has := n.(WithDevices)
 	switch ask := q.GetAsk().(type) {
 	case *pb.Question_Ways:
+		known = true
 		ways, err = n.Ways(ctx, who)
-		return ways, true, err
 	case *pb.Question_Preset:
-		preset, known := named(presets, ask.Preset.GetPreset())
-		if known {
+		var preset Preset
+		if preset, known = named(presets, ask.Preset.GetPreset()); known {
 			ways, err = n.ChoosePreset(ctx, who, preset)
 		}
-		return ways, known, err
 	case *pb.Question_Way:
-		mail, known := named(mails, ask.Way.GetMail())
-		if known {
+		var mail Mail
+		if mail, known = named(mails, ask.Way.GetMail()); known {
 			ways, err = n.Choose(ctx, who, ask.Way.GetKind(), ask.Way.GetListed(), mail)
 		}
-		return ways, known, err
+	case *pb.Question_Push:
+		known, err = true, noDevices
+		if has {
+			ways, err = with.ChoosePush(ctx, who, ask.Push.GetKind(), ask.Push.GetPush())
+		}
 	}
-	return Ways{}, false, nil
+	if !known || err != nil || !has {
+		return ways, nil, known, err
+	}
+	all, err := with.Devices(ctx, who)
+	return ways, &all, true, err
 }
 
 // times are how long things take. Tests are in a hurry.

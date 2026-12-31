@@ -113,7 +113,25 @@ pub trait Notifications: Send + Sync + 'static {
         listed: bool,
         mail: Mail,
     ) -> impl Future<Output = Result<Ways, No>> + Send;
+
+    /// What the phones and browsers of this person show by themselves. idp asks for
+    /// it with each answer. None: the program has nothing like that.
+    fn devices(&self, _who: &Person) -> impl Future<Output = Result<Option<Devices>, No>> + Send {
+        async { Ok(None) }
+    }
+
+    /// Changes whether the devices show one kind, and says how all go then.
+    fn choose_push(
+        &self,
+        _who: &Person,
+        _kind: &str,
+        _push: bool,
+    ) -> impl Future<Output = Result<Ways, No>> + Send {
+        async { Err(No::Allowed(NO_DEVICES.into())) }
+    }
 }
+
+const NO_DEVICES: &str = "this program shows nothing on devices";
 
 /// Why there is no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +219,16 @@ pub struct Way {
     pub mails: Vec<Mail>,
 }
 
+/// The phones and browsers that show news by themselves, also when no page is
+/// open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Devices {
+    /// So many this person has signed up in the program.
+    pub count: u32,
+    /// The kinds that they show, each as in [`Way::kind`].
+    pub show: Vec<String>,
+}
+
 /// Keeps a channel to idp open. It ends when this is dropped.
 pub struct Channel {
     task: JoinHandle<()>,
@@ -260,9 +288,10 @@ enum Ask {
     Ways,
     Preset(Preset),
     Way(String, bool, Mail),
+    Push(String, bool),
 }
 
-type Answered<'a> = Pin<Box<dyn Future<Output = Result<Ways, No>> + Send + 'a>>;
+type Answered<'a> = Pin<Box<dyn Future<Output = Result<(Ways, Option<Devices>), No>> + Send + 'a>>;
 
 /// [`Notifications`], whichever they are.
 trait Asked: Send + Sync {
@@ -272,11 +301,13 @@ trait Asked: Send + Sync {
 impl<N: Notifications> Asked for N {
     fn ask<'a>(&'a self, who: &'a Person, ask: Ask) -> Answered<'a> {
         Box::pin(async move {
-            match ask {
+            let ways = match ask {
                 Ask::Ways => self.ways(who).await,
                 Ask::Preset(preset) => self.choose_preset(who, preset).await,
                 Ask::Way(kind, listed, mail) => self.choose(who, &kind, listed, mail).await,
-            }
+                Ask::Push(kind, push) => self.choose_push(who, &kind, push).await,
+            };
+            Ok((ways?, self.devices(who).await?))
         })
     }
 }
@@ -304,6 +335,7 @@ fn read_ask(ask: Option<pb::question::Ask>) -> Option<Ask> {
             let mail = read_mail(w.mail.as_known())?;
             Some(Ask::Way(w.kind, w.listed, mail))
         }
+        pb::question::Ask::Push(p) => Some(Ask::Push(p.kind, p.push)),
     }
 }
 
@@ -315,13 +347,14 @@ fn write_mail(mail: Mail) -> pb::MailWay {
     }
 }
 
-fn write_ways(ways: Ways) -> pb::ProgramWays {
+fn write_ways(ways: Ways, devices: Option<&Devices>) -> pb::ProgramWays {
     let preset = match ways.preset {
         Preset::Quiet => pb::WaysPreset::WAYS_PRESET_QUIET,
         Preset::All => pb::WaysPreset::WAYS_PRESET_ALL,
         Preset::Own => pb::WaysPreset::WAYS_PRESET_OWN,
     };
     let write = |way: Way| pb::ProgramWay {
+        push: devices.is_some_and(|d| d.show.contains(&way.kind)),
         kind: way.kind,
         name: way.name,
         text: way.text,
@@ -341,6 +374,8 @@ fn write_ways(ways: Ways) -> pb::ProgramWays {
         always: ways.always,
         without_mail: ways.without_mail,
         page: ways.page,
+        with_push: devices.is_some(),
+        devices: devices.map_or(0, |d| d.count),
         ..Default::default()
     }
 }
@@ -377,7 +412,7 @@ impl Program {
             _ => None,
         };
         let what = said.map(|said| match said {
-            Ok(ways) => write_ways(ways).into(),
+            Ok((ways, devices)) => write_ways(ways, devices.as_ref()).into(),
             Err(No::Account) => refusal(pb::RefusalCode::REFUSAL_CODE_NO_ACCOUNT, String::new()),
             Err(No::Allowed(text)) => refusal(pb::RefusalCode::REFUSAL_CODE_NOT_ALLOWED, text),
             Err(No::Now(why)) => {

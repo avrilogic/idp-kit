@@ -457,6 +457,7 @@ type Question struct {
 	//	*Question_Ways
 	//	*Question_Preset
 	//	*Question_Way
+	//	*Question_Push
 	Ask           isQuestion_Ask `protobuf_oneof:"ask"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -547,6 +548,15 @@ func (x *Question) GetWay() *AskWay {
 	return nil
 }
 
+func (x *Question) GetPush() *AskPush {
+	if x != nil {
+		if x, ok := x.Ask.(*Question_Push); ok {
+			return x.Push
+		}
+	}
+	return nil
+}
+
 type isQuestion_Ask interface {
 	isQuestion_Ask()
 }
@@ -563,11 +573,17 @@ type Question_Way struct {
 	Way *AskWay `protobuf:"bytes,6,opt,name=way,proto3,oneof"`
 }
 
+type Question_Push struct {
+	Push *AskPush `protobuf:"bytes,7,opt,name=push,proto3,oneof"`
+}
+
 func (*Question_Ways) isQuestion_Ask() {}
 
 func (*Question_Preset) isQuestion_Ask() {}
 
 func (*Question_Way) isQuestion_Ask() {}
+
+func (*Question_Push) isQuestion_Ask() {}
 
 // How do its notifications go?
 type AskWays struct {
@@ -712,6 +728,60 @@ func (x *AskWay) GetMail() MailWay {
 	return MailWay_MAIL_WAY_UNSPECIFIED
 }
 
+// Change whether the devices of the person show one kind. The answer is how all
+// go then. Only for a program that has said `with_push`.
+type AskPush struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
+	Push          bool                   `protobuf:"varint,2,opt,name=push,proto3" json:"push,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AskPush) Reset() {
+	*x = AskPush{}
+	mi := &file_idp_v1_channel_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AskPush) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AskPush) ProtoMessage() {}
+
+func (x *AskPush) ProtoReflect() protoreflect.Message {
+	mi := &file_idp_v1_channel_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AskPush.ProtoReflect.Descriptor instead.
+func (*AskPush) Descriptor() ([]byte, []int) {
+	return file_idp_v1_channel_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *AskPush) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *AskPush) GetPush() bool {
+	if x != nil {
+		return x.Push
+	}
+	return false
+}
+
 type Answer struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Number uint64                 `protobuf:"varint,1,opt,name=number,proto3" json:"number,omitempty"`
@@ -728,7 +798,7 @@ type Answer struct {
 
 func (x *Answer) Reset() {
 	*x = Answer{}
-	mi := &file_idp_v1_channel_proto_msgTypes[9]
+	mi := &file_idp_v1_channel_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -740,7 +810,7 @@ func (x *Answer) String() string {
 func (*Answer) ProtoMessage() {}
 
 func (x *Answer) ProtoReflect() protoreflect.Message {
-	mi := &file_idp_v1_channel_proto_msgTypes[9]
+	mi := &file_idp_v1_channel_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -753,7 +823,7 @@ func (x *Answer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Answer.ProtoReflect.Descriptor instead.
 func (*Answer) Descriptor() ([]byte, []int) {
-	return file_idp_v1_channel_proto_rawDescGZIP(), []int{9}
+	return file_idp_v1_channel_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Answer) GetNumber() uint64 {
@@ -815,7 +885,7 @@ type Refusal struct {
 
 func (x *Refusal) Reset() {
 	*x = Refusal{}
-	mi := &file_idp_v1_channel_proto_msgTypes[10]
+	mi := &file_idp_v1_channel_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -827,7 +897,7 @@ func (x *Refusal) String() string {
 func (*Refusal) ProtoMessage() {}
 
 func (x *Refusal) ProtoReflect() protoreflect.Message {
-	mi := &file_idp_v1_channel_proto_msgTypes[10]
+	mi := &file_idp_v1_channel_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -840,7 +910,7 @@ func (x *Refusal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Refusal.ProtoReflect.Descriptor instead.
 func (*Refusal) Descriptor() ([]byte, []int) {
-	return file_idp_v1_channel_proto_rawDescGZIP(), []int{10}
+	return file_idp_v1_channel_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Refusal) GetCode() RefusalCode {
@@ -869,14 +939,18 @@ type ProgramWays struct {
 	// It has no mail server, so nothing comes by mail.
 	WithoutMail bool `protobuf:"varint,4,opt,name=without_mail,json=withoutMail,proto3" json:"without_mail,omitempty"`
 	// Its own page for all this, as a path.
-	Page          string `protobuf:"bytes,5,opt,name=page,proto3" json:"page,omitempty"`
+	Page string `protobuf:"bytes,5,opt,name=page,proto3" json:"page,omitempty"`
+	// It can show news on phones and browsers as well, also when no page is open.
+	WithPush bool `protobuf:"varint,6,opt,name=with_push,json=withPush,proto3" json:"with_push,omitempty"`
+	// So many of them this person has signed up there.
+	Devices       uint32 `protobuf:"varint,7,opt,name=devices,proto3" json:"devices,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ProgramWays) Reset() {
 	*x = ProgramWays{}
-	mi := &file_idp_v1_channel_proto_msgTypes[11]
+	mi := &file_idp_v1_channel_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -888,7 +962,7 @@ func (x *ProgramWays) String() string {
 func (*ProgramWays) ProtoMessage() {}
 
 func (x *ProgramWays) ProtoReflect() protoreflect.Message {
-	mi := &file_idp_v1_channel_proto_msgTypes[11]
+	mi := &file_idp_v1_channel_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -901,7 +975,7 @@ func (x *ProgramWays) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProgramWays.ProtoReflect.Descriptor instead.
 func (*ProgramWays) Descriptor() ([]byte, []int) {
-	return file_idp_v1_channel_proto_rawDescGZIP(), []int{11}
+	return file_idp_v1_channel_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ProgramWays) GetPreset() WaysPreset {
@@ -939,6 +1013,20 @@ func (x *ProgramWays) GetPage() string {
 	return ""
 }
 
+func (x *ProgramWays) GetWithPush() bool {
+	if x != nil {
+		return x.WithPush
+	}
+	return false
+}
+
+func (x *ProgramWays) GetDevices() uint32 {
+	if x != nil {
+		return x.Devices
+	}
+	return 0
+}
+
 type ProgramWay struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Its name in the program, for AskWay.
@@ -951,14 +1039,16 @@ type ProgramWay struct {
 	Listed bool    `protobuf:"varint,5,opt,name=listed,proto3" json:"listed,omitempty"`
 	Mail   MailWay `protobuf:"varint,6,opt,name=mail,proto3,enum=idp.v1.MailWay" json:"mail,omitempty"`
 	// What there is to choose from.
-	Mails         []MailWay `protobuf:"varint,7,rep,packed,name=mails,proto3,enum=idp.v1.MailWay" json:"mails,omitempty"`
+	Mails []MailWay `protobuf:"varint,7,rep,packed,name=mails,proto3,enum=idp.v1.MailWay" json:"mails,omitempty"`
+	// The devices show it; counts with `with_push`.
+	Push          bool `protobuf:"varint,8,opt,name=push,proto3" json:"push,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ProgramWay) Reset() {
 	*x = ProgramWay{}
-	mi := &file_idp_v1_channel_proto_msgTypes[12]
+	mi := &file_idp_v1_channel_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -970,7 +1060,7 @@ func (x *ProgramWay) String() string {
 func (*ProgramWay) ProtoMessage() {}
 
 func (x *ProgramWay) ProtoReflect() protoreflect.Message {
-	mi := &file_idp_v1_channel_proto_msgTypes[12]
+	mi := &file_idp_v1_channel_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -983,7 +1073,7 @@ func (x *ProgramWay) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProgramWay.ProtoReflect.Descriptor instead.
 func (*ProgramWay) Descriptor() ([]byte, []int) {
-	return file_idp_v1_channel_proto_rawDescGZIP(), []int{12}
+	return file_idp_v1_channel_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ProgramWay) GetKind() string {
@@ -1035,6 +1125,13 @@ func (x *ProgramWay) GetMails() []MailWay {
 	return nil
 }
 
+func (x *ProgramWay) GetPush() bool {
+	if x != nil {
+		return x.Push
+	}
+	return false
+}
+
 var File_idp_v1_channel_proto protoreflect.FileDescriptor
 
 const file_idp_v1_channel_proto_rawDesc = "" +
@@ -1053,14 +1150,15 @@ const file_idp_v1_channel_proto_rawDesc = "" +
 	"\x05Hello\x12+\n" +
 	"\bsubjects\x18\x01 \x03(\x0e2\x0f.idp.v1.SubjectR\bsubjects\"\t\n" +
 	"\aWelcome\"\x06\n" +
-	"\x04Beat\"\xd7\x01\n" +
+	"\x04Beat\"\xfe\x01\n" +
 	"\bQuestion\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x04R\x06number\x12\x18\n" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\x12\x1a\n" +
 	"\blanguage\x18\x03 \x01(\tR\blanguage\x12%\n" +
 	"\x04ways\x18\x04 \x01(\v2\x0f.idp.v1.AskWaysH\x00R\x04ways\x12+\n" +
 	"\x06preset\x18\x05 \x01(\v2\x11.idp.v1.AskPresetH\x00R\x06preset\x12\"\n" +
-	"\x03way\x18\x06 \x01(\v2\x0e.idp.v1.AskWayH\x00R\x03wayB\x05\n" +
+	"\x03way\x18\x06 \x01(\v2\x0e.idp.v1.AskWayH\x00R\x03way\x12%\n" +
+	"\x04push\x18\a \x01(\v2\x0f.idp.v1.AskPushH\x00R\x04pushB\x05\n" +
 	"\x03ask\"\t\n" +
 	"\aAskWays\"7\n" +
 	"\tAskPreset\x12*\n" +
@@ -1068,7 +1166,10 @@ const file_idp_v1_channel_proto_rawDesc = "" +
 	"\x06AskWay\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x16\n" +
 	"\x06listed\x18\x02 \x01(\bR\x06listed\x12#\n" +
-	"\x04mail\x18\x03 \x01(\x0e2\x0f.idp.v1.MailWayR\x04mail\"\x80\x01\n" +
+	"\x04mail\x18\x03 \x01(\x0e2\x0f.idp.v1.MailWayR\x04mail\"1\n" +
+	"\aAskPush\x12\x12\n" +
+	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
+	"\x04push\x18\x02 \x01(\bR\x04push\"\x80\x01\n" +
 	"\x06Answer\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x04R\x06number\x12)\n" +
 	"\x04ways\x18\x02 \x01(\v2\x13.idp.v1.ProgramWaysH\x00R\x04ways\x12+\n" +
@@ -1076,13 +1177,15 @@ const file_idp_v1_channel_proto_rawDesc = "" +
 	"\x04what\"F\n" +
 	"\aRefusal\x12'\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x13.idp.v1.RefusalCodeR\x04code\x12\x12\n" +
-	"\x04text\x18\x02 \x01(\tR\x04text\"\xb0\x01\n" +
+	"\x04text\x18\x02 \x01(\tR\x04text\"\xe7\x01\n" +
 	"\vProgramWays\x12*\n" +
 	"\x06preset\x18\x01 \x01(\x0e2\x12.idp.v1.WaysPresetR\x06preset\x12&\n" +
 	"\x04ways\x18\x02 \x03(\v2\x12.idp.v1.ProgramWayR\x04ways\x12\x16\n" +
 	"\x06always\x18\x03 \x03(\tR\x06always\x12!\n" +
 	"\fwithout_mail\x18\x04 \x01(\bR\vwithoutMail\x12\x12\n" +
-	"\x04page\x18\x05 \x01(\tR\x04page\"\xc6\x01\n" +
+	"\x04page\x18\x05 \x01(\tR\x04page\x12\x1b\n" +
+	"\twith_push\x18\x06 \x01(\bR\bwithPush\x12\x18\n" +
+	"\adevices\x18\a \x01(\rR\adevices\"\xda\x01\n" +
 	"\n" +
 	"ProgramWay\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
@@ -1091,7 +1194,8 @@ const file_idp_v1_channel_proto_rawDesc = "" +
 	"\aheading\x18\x04 \x01(\tR\aheading\x12\x16\n" +
 	"\x06listed\x18\x05 \x01(\bR\x06listed\x12#\n" +
 	"\x04mail\x18\x06 \x01(\x0e2\x0f.idp.v1.MailWayR\x04mail\x12%\n" +
-	"\x05mails\x18\a \x03(\x0e2\x0f.idp.v1.MailWayR\x05mails*=\n" +
+	"\x05mails\x18\a \x03(\x0e2\x0f.idp.v1.MailWayR\x05mails\x12\x12\n" +
+	"\x04push\x18\b \x01(\bR\x04push*=\n" +
 	"\aSubject\x12\x17\n" +
 	"\x13SUBJECT_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15SUBJECT_NOTIFICATIONS\x10\x01*\x80\x01\n" +
@@ -1118,7 +1222,7 @@ func file_idp_v1_channel_proto_rawDescGZIP() []byte {
 }
 
 var file_idp_v1_channel_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_idp_v1_channel_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_idp_v1_channel_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_idp_v1_channel_proto_goTypes = []any{
 	(Subject)(0),         // 0: idp.v1.Subject
 	(RefusalCode)(0),     // 1: idp.v1.RefusalCode
@@ -1131,16 +1235,17 @@ var file_idp_v1_channel_proto_goTypes = []any{
 	(*AskWays)(nil),      // 8: idp.v1.AskWays
 	(*AskPreset)(nil),    // 9: idp.v1.AskPreset
 	(*AskWay)(nil),       // 10: idp.v1.AskWay
-	(*Answer)(nil),       // 11: idp.v1.Answer
-	(*Refusal)(nil),      // 12: idp.v1.Refusal
-	(*ProgramWays)(nil),  // 13: idp.v1.ProgramWays
-	(*ProgramWay)(nil),   // 14: idp.v1.ProgramWay
-	(WaysPreset)(0),      // 15: idp.v1.WaysPreset
-	(MailWay)(0),         // 16: idp.v1.MailWay
+	(*AskPush)(nil),      // 11: idp.v1.AskPush
+	(*Answer)(nil),       // 12: idp.v1.Answer
+	(*Refusal)(nil),      // 13: idp.v1.Refusal
+	(*ProgramWays)(nil),  // 14: idp.v1.ProgramWays
+	(*ProgramWay)(nil),   // 15: idp.v1.ProgramWay
+	(WaysPreset)(0),      // 16: idp.v1.WaysPreset
+	(MailWay)(0),         // 17: idp.v1.MailWay
 }
 var file_idp_v1_channel_proto_depIdxs = []int32{
 	4,  // 0: idp.v1.OpenRequest.hello:type_name -> idp.v1.Hello
-	11, // 1: idp.v1.OpenRequest.answer:type_name -> idp.v1.Answer
+	12, // 1: idp.v1.OpenRequest.answer:type_name -> idp.v1.Answer
 	6,  // 2: idp.v1.OpenRequest.beat:type_name -> idp.v1.Beat
 	5,  // 3: idp.v1.OpenResponse.welcome:type_name -> idp.v1.Welcome
 	7,  // 4: idp.v1.OpenResponse.question:type_name -> idp.v1.Question
@@ -1149,22 +1254,23 @@ var file_idp_v1_channel_proto_depIdxs = []int32{
 	8,  // 7: idp.v1.Question.ways:type_name -> idp.v1.AskWays
 	9,  // 8: idp.v1.Question.preset:type_name -> idp.v1.AskPreset
 	10, // 9: idp.v1.Question.way:type_name -> idp.v1.AskWay
-	15, // 10: idp.v1.AskPreset.preset:type_name -> idp.v1.WaysPreset
-	16, // 11: idp.v1.AskWay.mail:type_name -> idp.v1.MailWay
-	13, // 12: idp.v1.Answer.ways:type_name -> idp.v1.ProgramWays
-	12, // 13: idp.v1.Answer.refusal:type_name -> idp.v1.Refusal
-	1,  // 14: idp.v1.Refusal.code:type_name -> idp.v1.RefusalCode
-	15, // 15: idp.v1.ProgramWays.preset:type_name -> idp.v1.WaysPreset
-	14, // 16: idp.v1.ProgramWays.ways:type_name -> idp.v1.ProgramWay
-	16, // 17: idp.v1.ProgramWay.mail:type_name -> idp.v1.MailWay
-	16, // 18: idp.v1.ProgramWay.mails:type_name -> idp.v1.MailWay
-	2,  // 19: idp.v1.ChannelService.Open:input_type -> idp.v1.OpenRequest
-	3,  // 20: idp.v1.ChannelService.Open:output_type -> idp.v1.OpenResponse
-	20, // [20:21] is the sub-list for method output_type
-	19, // [19:20] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	11, // 10: idp.v1.Question.push:type_name -> idp.v1.AskPush
+	16, // 11: idp.v1.AskPreset.preset:type_name -> idp.v1.WaysPreset
+	17, // 12: idp.v1.AskWay.mail:type_name -> idp.v1.MailWay
+	14, // 13: idp.v1.Answer.ways:type_name -> idp.v1.ProgramWays
+	13, // 14: idp.v1.Answer.refusal:type_name -> idp.v1.Refusal
+	1,  // 15: idp.v1.Refusal.code:type_name -> idp.v1.RefusalCode
+	16, // 16: idp.v1.ProgramWays.preset:type_name -> idp.v1.WaysPreset
+	15, // 17: idp.v1.ProgramWays.ways:type_name -> idp.v1.ProgramWay
+	17, // 18: idp.v1.ProgramWay.mail:type_name -> idp.v1.MailWay
+	17, // 19: idp.v1.ProgramWay.mails:type_name -> idp.v1.MailWay
+	2,  // 20: idp.v1.ChannelService.Open:input_type -> idp.v1.OpenRequest
+	3,  // 21: idp.v1.ChannelService.Open:output_type -> idp.v1.OpenResponse
+	21, // [21:22] is the sub-list for method output_type
+	20, // [20:21] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_idp_v1_channel_proto_init() }
@@ -1187,8 +1293,9 @@ func file_idp_v1_channel_proto_init() {
 		(*Question_Ways)(nil),
 		(*Question_Preset)(nil),
 		(*Question_Way)(nil),
+		(*Question_Push)(nil),
 	}
-	file_idp_v1_channel_proto_msgTypes[9].OneofWrappers = []any{
+	file_idp_v1_channel_proto_msgTypes[10].OneofWrappers = []any{
 		(*Answer_Ways)(nil),
 		(*Answer_Refusal)(nil),
 	}
@@ -1198,7 +1305,7 @@ func file_idp_v1_channel_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idp_v1_channel_proto_rawDesc), len(file_idp_v1_channel_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

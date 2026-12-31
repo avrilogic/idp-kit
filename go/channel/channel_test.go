@@ -59,6 +59,18 @@ func (f *fieldNotes) Choose(_ context.Context, who Person, kind string, listed b
 	return f.hear("%s for %s in %s: %t, %s", kind, who.Account, who.Language, listed, mail)
 }
 
+// withDevices is one that shows news on devices as well.
+type withDevices struct {
+	*fieldNotes
+	devices Devices
+}
+
+func (w withDevices) Devices(context.Context, Person) (Devices, error) { return w.devices, nil }
+
+func (w withDevices) ChoosePush(_ context.Context, who Person, kind string, push bool) (Ways, error) {
+	return w.hear("%s for %s in %s: push %t", kind, who.Account, who.Language, push)
+}
+
 var nowhere = slog.New(slog.DiscardHandler)
 
 func TestCases(t *testing.T) {
@@ -81,6 +93,7 @@ func TestCases(t *testing.T) {
 		}
 		Asked []struct {
 			Name, Hears, Says string
+			Devices           *Devices
 			Question, Answer  json.RawMessage
 		}
 	}
@@ -98,7 +111,11 @@ func TestCases(t *testing.T) {
 			t.Fatalf("%s: %v", c.Name, err)
 		}
 		notes := &fieldNotes{ways: has, says: c.Says}
-		got := Program{notes}.answer(t.Context(), &q, nowhere)
+		program := Program{notes}
+		if c.Devices != nil {
+			program.Notifications = withDevices{notes, *c.Devices}
+		}
+		got := program.answer(t.Context(), &q, nowhere)
 		if !proto.Equal(got, &want) || notes.heard != c.Hears {
 			t.Errorf("%s: %v after %q", c.Name, got, notes.heard)
 		}
