@@ -1,5 +1,4 @@
-//! The cases of `cases/programs.json`, which the Go module passes as well, and
-//! what becomes of a program over time.
+//! The cases of `cases/programs.json`, and what becomes of a program over time.
 
 use aws_lc_rs::hmac;
 use aws_lc_rs::rand::SystemRandom;

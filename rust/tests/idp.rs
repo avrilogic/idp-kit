@@ -1,5 +1,4 @@
-//! A program that connects itself. The cases of `cases/pairing.json` are those
-//! of the Go module as well.
+//! A program that connects itself, with the cases of `cases/pairing.json`.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

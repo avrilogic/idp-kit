@@ -30,7 +30,7 @@ six services, each with accounts of its own.
 
 To a provider that announces nothing, such as Google, the first three send `prompt=select_account`.
 
-Each of them can carry an address that the sign-in page fills in: `Wish::SignIn.hint("ada@example.org")`, `idpkit.SignIn.Hint("ada@example.org")` (`login_hint`).
+Each of them can carry an address that the sign-in page fills in: `Wish::SignIn.hint("ada@example.org")` (`login_hint`).
 It is a help for typing and proves nothing: whoever comes back is `subject`, not that address. So use it where the person has just typed the address, or for the account
 that is signed in here.
 
@@ -64,7 +64,7 @@ that is signed in here.
 ## A provider that a stranger names
 
 In a program with many customers the administrator of each may enter a provider of their own: issuer, client id, secret. The program then sends requests to where
-a stranger wants. `Provider::public(settings)` in Rust and `idpkit.NewPublic(settings)` in Go are `new` for that case; everything after it is the same.
+a stranger wants. `Provider::public(settings)` is `new` for that case; everything after it is the same.
 
 - **Only public addresses are asked,** for the description and for everything that it names: token endpoint, keys, pushed requests. Out are private networks, this
   machine, link-local (there the clouds keep their data service), CGNAT, and IPv4 dressed as IPv6
@@ -82,7 +82,7 @@ What stays with the program:
   answer it is, and not every provider does ([RFC 9700, 4.4](https://www.rfc-editor.org/rfc/rfc9700#section-4.4))
 - Keep the secret sealed, never show it again, and ask for it anew when the issuer changes: else it goes to whoever is named next
 
-In tests, a provider of `testing` / `oidctest` that runs in the same program is let through, and nothing else on the machine.
+In tests, a provider of `testing` that runs in the same program is let through, and nothing else on the machine.
 
 ## Connecting with idp by one line
 
@@ -110,12 +110,12 @@ sequenceDiagram
 
 1. **The store** (`KeyStore`): *load* and *swap* of one text, a row in the database. *swap* writes only if the text before still stands there, in one
    transaction. **What stands in it is a private key**: seal it if the program can seal, and keep it out of what people may export.
-2. `Idp::open` / `idpkit.Open` at the start, with the line if there is one, and what the program says about itself. It does not wait for idp.
-3. `provider()` for each request. None: do not show the button, or say that idp is not connected. `provider.host()` / `Host` is what the button names: *Sign in with id.example.org*.
+2. `Idp::open` at the start, with the line if there is one, and what the program says about itself. It does not wait for idp.
+3. `provider()` for each request. None: do not show the button, or say that idp is not connected. `provider.host()` is what the button names: *Sign in with id.example.org*.
 4. `connect(line)` for a page on which an administrator pastes a line. **Ask for the password again before:** whoever names the idp decides who people are.
-   Show `state()` there. An error of `connect` is a line that cannot be read, or the store: `Wrong::line` / `*idpkit.WrongLine` says which part of the line is wrong, for the page.
-   `usable(address)` / `Usable` says beforehand whether idp can send people back to the program's own address.
-5. The guard: `Guard::with` / `guard.With` instead of `start`. It waits for the connection and follows it.
+   Show `state()` there. An error of `connect` is a line that cannot be read, or the store: `Wrong::line` says which part of the line is wrong, for the page.
+   `usable(address)` says beforehand whether idp can send people back to the program's own address.
+5. The guard: `Guard::with` instead of `start`. It waits for the connection and follows it.
 
 | State | What to say |
 |---|---|
@@ -135,8 +135,8 @@ sequenceDiagram
 - A copy of the database at another address does not sign anybody in and sends no manifest, until somebody says what it is.
 - A line without a pairing key is no secret. It tells a connected program that idp's internal address or its CA is another one; one that is not connected
   [asks](#asking-without-a-pairing-key) with it.
-- A program that came to its connection in another way, such as a part of another program, passes it itself: `Idp::known` / `idpkit.Known` with issuer, address, client id, private key and CA.
-  Nothing is kept then. `connection()` / `Connection` gives what stands now, for a part of the program that has to sign as well. **It holds the private key.**
+- A program that came to its connection in another way, such as a part of another program, passes it itself: `Idp::known` with issuer, address, client id, private key and CA.
+  Nothing is kept then. `connection()` gives what stands now, for a part of the program that has to sign as well. **It holds the private key.**
 - If idp has several addresses under its internal name, one that is silent costs 2 s, and then the next one is tried.
 - The log says `connected with …`, `not connected with idp yet: …` (it goes on trying) or `not connected with idp: …` (somebody has to do something).
 
@@ -164,7 +164,7 @@ sequenceDiagram
 
 ## Confirmed: a second leg, and out means out
 
-Needs idp (from the version that tells programs of sessions). With the watch (`watch` in both languages) a valid signature alone signs nobody in: idp also has to
+Needs idp (from the version that tells programs of sessions). With the watch (`watch`) a valid signature alone signs nobody in: idp also has to
 **announce** the sign-in to the program itself, over a connection that the program opened. And whoever is signed out at idp, or whose account is closed there,
 is out here within a second or two, instead of when the session of the program ends.
 
@@ -190,19 +190,19 @@ To connect a program that signs in with idp already:
 
 1. **The store** (`KeyStore`): *load* and *swap* of one text, as for the connection, but **a second row**. It holds names and addresses of people and no secret.
    Several processes of a program share it, four at most; each looks into it once a second.
-2. `Watch::with` / `watch.With` at the start, beside the guard. It does not wait for idp. Without a connection by one line `start` takes idp's public and its internal
+2. `Watch::with` at the start, beside the guard. It does not wait for idp. Without a connection by one line `start` takes idp's public and its internal
    address, client id and secret, and the certificate of idp's own CA.
 3. **In the callback**, after `finish` and before anything else happens: `confirm(trip, person)`. It waits up to 5 s; mostly the announcement is there already. An
    error is a `Refusal`: no session begins, whatever `finish` said. For a trip of [`prove`](#once-more-for-what-matters) the same.
 4. Keep `person.session` **with the session** of the program. After proving once more it is another one: write the new one into the session, and `forget` the old one.
 5. **At each request** of such a session: `session(sid)`, before anything is answered. It looks into the memory of the program and not at idp.
-6. **What stays open**, such as a WebSocket or a stream of events: wait for `session_ends` / `SessionEnds` beside it, and close it then.
-7. **API keys of the program's own** that belong to somebody with an account at idp: `account(sub)` at each request, `account_ends` / `AccountEnds` for what stays open.
+6. **What stays open**, such as a WebSocket or a stream of events: wait for `session_ends` beside it, and close it then.
+7. **API keys of the program's own** that belong to somebody with an account at idp: `account(sub)` at each request, `account_ends` for what stays open.
    For [keys of idp](#keys-of-agents-and-scripts) the guard has looked already.
    The same for a session that began with the program's own password, if the account is connected with idp.
 8. **Signing out here:** `forget(sid)`, and delete the session. idp ends its own when they compare next, a day later at most. Whoever wants to sign out there at once still
    sends the browser to idp.
-9. The watch also asks what [the program knows itself](#what-the-program-tells-idp). To begin with, nothing: `()` / `watch.Program{}`.
+9. The watch also asks what [the program knows itself](#what-the-program-tells-idp). To begin with, nothing: `()`.
 
 | `session`, `account` | What to do |
 |---|---|
@@ -247,11 +247,11 @@ connection or an attack.
 
 Needs idp (from the version that takes accounts from services) and [the watch](#confirmed-a-second-leg-and-out-means-out). Each account has **one keeper**: the
 program itself, or idp. The program knows it by a column beside the account, `kept_by`, and never looks for a password of its own if it is idp. What idp allows a program is set
-there; everything here is off at first, and then `NotAllowed`. A program that connects itself says in `About.accounts` / `Accounts` what it can do (`link`, `keep`, `change_here`).
+there; everything here is off at first, and then `NotAllowed`. A program that connects itself says in `About.accounts` what it can do (`link`, `keep`, `change_here`).
 
 ### Typing address and password here
 
-For accounts that idp keeps, on the page that the program has anyway: `sign_in_here` / `SignInHere`.
+For accounts that idp keeps, on the page that the program has anyway: `sign_in_here`.
 
 1. Look up the account by the address. Is it kept here? Then as always, and idp hears nothing. Is it kept by idp, or not known? Then ask idp.
 2. Put what was typed into `Password` at once, and give it `from`, the address of the browser, found [as for the guard](#where-somebody-is-and-how-they-signed-in): idp
@@ -267,7 +267,7 @@ the request soon, and never log one. The kit sends it once. Whoever wants to try
 
 ### Changing the password
 
-`change_password` / `ChangePassword`, with the `person.session` of the session in which it is done, the current and the new password, and the address of the browser.
+`change_password`, with the `person.session` of the session in which it is done, the current and the new password, and the address of the browser.
 
 - **Done:** every other session of the account ends, here as well; the watch hears of it. This one goes on.
 - **An address:** this account does it at idp. Nothing is changed; lead them there, in a second window.
@@ -275,7 +275,7 @@ the request soon, and never log one. The kit sends it once. Whoever wants to try
 
 ### Moving an account to idp
 
-The person is signed in here, and has typed their password **here** once more. Then `begin` with `Move` / `ToMove`: address, name, the hash of the password (argon2id or scrypt in the usual
+The person is signed in here, and has typed their password **here** once more. Then `begin` with `Move`: address, name, the hash of the password (argon2id or scrypt in the usual
 text form) and whether the account administers something here, or whatever of it there is. It goes from the program to idp and never through the browser.
 
 In the callback, in this order:
@@ -286,13 +286,13 @@ In the callback, in this order:
 4. **Is `person.purpose` `Move`?** Only then the account is handed over. `Cancelled` is the person's no: nothing has changed.
 5. No other account here is connected with this `subject`. Else say so, and change nothing.
 6. **One transaction:** `kept_by` is idp, `issuer` and `subject` are written, the **old hash is deleted**, all other sessions of the account are ended.
-7. `person.session` goes into the session that is left. Then `changed()` / `Changed()`, [see below](#what-the-program-tells-idp).
+7. `person.session` goes into the session that is left. Then `changed()`, [see below](#what-the-program-tells-idp).
 
 Not before 6 and not in two steps: an account with two keepers has two passwords, and one without any lets nobody in. Its id stays, and with it everything that belongs to it.
 
 ### Separating it again
 
-The person wants their account back here, with a password of its own. Begin with `Separate` / `ToSeparate` and the `subject` of the account, never one out of the browser. idp has them sign in anew.
+The person wants their account back here, with a password of its own. Begin with `Separate` and the `subject` of the account, never one out of the browser. idp has them sign in anew.
 
 1. In the callback `finish` and `confirm`, and `person.purpose` is `Separate`. Whoever is not `subject` is refused (`SomebodyElse`).
 2. They choose a password for this program. Keep in the session, for a few minutes, that they may.
@@ -304,7 +304,7 @@ Refuse it for an account that the watch does not call `Goes`, and in a program t
 
 ### What the program tells idp
 
-With each comparison, after a start and once a day, the watch asks the program (`watch::Program` / `watch.Program`). Each is optional:
+With each comparison, after a start and once a day, the watch asks the program (`watch::Program`). Each is optional:
 
 | | |
 |---|---|
@@ -312,7 +312,7 @@ With each comparison, after a start and once a day, the watch asks the program (
 | `administrators` | those of them who administer something here: they need a second factor at idp and cannot type their password here. Leave it out if the program takes its rights from idp. Nobody at all is an empty list |
 | `kept_here` | how many accounts the program still keeps itself, a number for idp's administrators |
 
-After any of this has changed, and after its transaction: `changed()` / `Changed()`. The watch compares within a second or two, once for all that has changed until then. If a function
+After any of this has changed, and after its transaction: `changed()`. The watch compares within a second or two, once for all that has changed until then. If a function
 fails, nothing is compared and nothing is heard until it works again, as with the store: a list that is missing by mistake would cost people their connection.
 
 ## Gone for good
@@ -335,7 +335,7 @@ sequenceDiagram
     Note over I: it is not among them: cleared up
 ```
 
-Give `watch::Program::gone` / `watch.Program.Gone`. It gets the `subject` and does its part:
+Give `watch::Program::gone`. It gets the `subject` and does its part:
 
 1. Find the account that is connected with it. **Nobody found is no failure:** there is nothing left to do.
 2. **One transaction:** name, address, sessions, keys, and whatever else is about the person are deleted or emptied, **and the account is separated** from idp, so that `accounts` does not name it any
@@ -354,7 +354,7 @@ Give `watch::Program::gone` / `watch.Program.Gone`. It gets the `subject` and do
 ## What somebody may do
 
 Needs idp; other providers have no such thing. The program says in a **manifest** what can be done in it, and which roles it brings; an administrator gives
-the roles at idp. The guard (`guard` in both languages) sends the manifest, fetches who has which role, and answers from its copy without waiting for idp.
+the roles at idp. The guard (`guard`) sends the manifest, fetches who has which role, and answers from its copy without waiting for idp.
 
 ```mermaid
 flowchart LR
@@ -368,7 +368,7 @@ flowchart LR
 To connect a program:
 
 1. Write the manifest ([an example](../cases/guard.json), under `manifest`) and build it in as JSON. Raise `version` with every change. A test calls
-   `is_asked_for` / `IsAskedFor` with all actions that the code asks for.
+   `is_asked_for` with all actions that the code asks for.
 2. Implement the store: *load* and *save* of one text, a row in the database. What stands in it is the kit's business. Moving to another idp: empty it.
 3. Settings: idp's **internal** address, client id and secret as for signing in, the certificate of idp's own CA (`idp backchannel ca`), and who decides. With a connection by one line only the last.
 4. Ask `check` instead of looking at roles. The program's own rules ("only one's own notes") stay in the program.
@@ -391,7 +391,7 @@ To connect a program:
 Whoever has several roles, or one that contains others, can use one of them alone: a developer sees the program as a viewer sees it, somebody with two duties sees
 only what belongs to the one they are doing.
 
-1. `guard.roles` / `guard.Roles` says which roles an account can choose, with their titles: its own, and those that lie wholly in one of them. None: there is
+1. `guard.roles` says which roles an account can choose, with their titles: its own, and those that lie wholly in one of them. None: there is
    nothing to switch, and no entry in the menu.
 2. The program keeps the name of the chosen one **with the session**, not with the account: the next browser is not surprised, and two of them show two roles side by side.
    Before it does, it looks whether the role is among those that can be chosen.
@@ -472,7 +472,7 @@ flowchart LR
 
 For a program that has an API:
 
-1. **First of all**, before any session is looked for: `guard.machine(header)` / `g.Machine(ctx, header)` with the value of `Authorization`, and never with something out of the address: that ends in logs.
+1. **First of all**, before any session is looked for: `guard.machine(header)` with the value of `Authorization`, and never with something out of the address: that ends in logs.
    - *none*: there is no key of idp in it. Go on as always, with the session and its protection against requests from other sites, or with a key of the program's own.
    - *refused*: answer `refused.status()`. With 401 goes the header `WWW-Authenticate`: `challenge(refused, …)`. 503 means that idp has to be asked and does not answer; the key may be
      good. **Do not try the session then.** The reason goes to the log and holds nothing of the key.
@@ -497,11 +497,11 @@ For a program that has an API:
 
 An app that brings no key finds idp by itself, and its owner connects it there. The program says where:
 
-1. `Resource::new("https://notes.example.org/mcp", provider.issuer())` / `guard.NewResource`. **The host has to be the one of the address for the way back from signing in**: by it idp knows the program.
+1. `Resource::new("https://notes.example.org/mcp", provider.issuer())`. **The host has to be the one of the address for the way back from signing in**: by it idp knows the program.
    Two programs at one host cannot be connected.
 2. Answer `resource.path()` with `resource.json()`, `application/json`, to everybody.
 3. Without a key, or with one that is not good: 401 with `challenge(refused, resource)`. An app begins, or renews what it has, because of this header, so it must not be missing.
-4. A 403 gets `decision.challenge(resource)` / `Challenge` as its `WWW-Authenticate`, if there is one: the app can ask the owner for more. None: more would not help.
+4. A 403 gets `decision.challenge(resource)` as its `WWW-Authenticate`, if there is one: the app can ask the owner for more. None: more would not help.
 
 The program does not see whether somebody made a key by hand or connected an app, and need not know.
 
@@ -527,7 +527,7 @@ sequenceDiagram
 
 ### The one that calls
 
-`idp.proof_for("field-notes")` / `idp.ProofFor` returns the value of `Authorization`, whole.
+`idp.proof_for("field-notes")` returns the value of `Authorization`, whole.
 
 - **A new one for each call**, also for one that is sent a second time: it is good once, for a minute, for this one program.
 - Send it over https only, and do not follow a redirect to another host with it.
@@ -537,16 +537,16 @@ sequenceDiagram
 
 ### The one that is called
 
-1. `guard.takes_programs()` / `g.TakesPrograms()` after the start. Only then does idp offer this program for the roles of others.
-2. **First of all**, before any session is looked for: `guard.caller(header)` / `g.Caller(ctx, header)`, in place of `machine`. It is one of four:
+1. `guard.takes_programs()` after the start. Only then does idp offer this program for the roles of others.
+2. **First of all**, before any session is looked for: `guard.caller(header)`, in place of `machine`. It is one of four:
    - *nobody*: go on as always, with the session or with a key of the program's own;
    - *a machine*: go on as with [keys](#keys-of-agents-and-scripts);
    - *a program*: go on here;
    - *refused*: answer `refused.status()`, and do not try the session. The reason goes to the log.
-3. `check_program(program, action, thing, now)` / `CheckProgram` in place of `check`. `now` needs only the address it comes from. A no is a 403 with the words of `for_person`.
+3. `check_program(program, action, thing, now)` in place of `check`. `now` needs only the address it comes from. A no is a 403 with the words of `for_person`.
 4. **The program itself says which data another one reaches.** A person has an account, with a team, a customer or notes of their own; another program has none, and idp knows nothing of the data.
-   So `check_program` says that Digest may read pages, and not whose. In a program with several customers, an administrator has to say on a page which of them Digest reaches (`guard.programs()` /
-   `g.Programs()` names those that have a role), and until somebody has said it, it reaches **none**. A query that filters by the account of who asks must not become one without a filter.
+   So `check_program` says that Digest may read pages, and not whose. In a program with several customers, an administrator has to say on a page which of them Digest reaches (`guard.programs()`
+   names those that have a role), and until somebody has said it, it reaches **none**. A query that filters by the account of who asks must not become one without a filter.
 5. No cookie, no session, and no account that is made up for it.
 6. **Who did it:** `program.by()` is *Digest (program)*. Keep `program.id` beside it. The guard's own line begins with `program=<id>` instead of `person=`.
 
@@ -577,19 +577,17 @@ sequenceDiagram
     P-->>B: how they go now, or "this guards your notebook"
 ```
 
-1. **Three functions**, `Notifications` in both languages: how they go (`ways`), change all at once (`choose_preset` / `ChoosePreset`), change one kind (`choose` / `Choose`). They lead to
+1. **Three functions**, `Notifications`: how they go (`ways`), change all at once (`choose_preset`), change one kind (`choose`). They lead to
    what the program's own page uses. Each returns how things are afterwards.
-2. **Keep the channel**, beside the guard and the watch: `Channel::keep(&idp, Program::default().notifications(settings), log)` in Rust, with the feature `channel`, as long as the value lives;
-   `channel.Keep(ctx, idp, channel.Program{Notifications: settings}, log)` in Go, until `ctx` ends.
-   Without a [connection by one line](#connecting-with-idp-by-one-line) it is `Channel::start` / `channel.Start`, with idp's **internal** address, client id and secret as for signing in, and the
+2. **Keep the channel**, beside the guard and the watch: `Channel::keep(&idp, Program::default().notifications(settings), log)`, with the feature `channel`, as long as the value lives.
+   Without a [connection by one line](#connecting-with-idp-by-one-line) it is `Channel::start`, with idp's **internal** address, client id and secret as for signing in, and the
    certificate of idp's own CA (`idp backchannel ca`).
 3. **Phones and browsers**, only if the program shows news there by itself, also when no page is open: `devices` says how many this person has signed up and which kinds they show,
-   `choose_push` changes that for one kind. In Rust both are functions of `Notifications` that have an answer already, *none*; in Go they are the interface `channel.WithDevices`, which the same
-   value has as well. Signing one up stays on the program's own page: a browser asks for each address by itself. idp learns the number, and shows the column only from the version after 1.4 on.
+   `choose_push` changes that for one kind. Both are functions of `Notifications` that have an answer already, *none*. Signing one up stays on the program's own page: a browser asks for each address by itself. idp learns the number, and shows the column only from the version after 1.4 on.
 
-- **Whom it is about** is `account`, the `subject` of a person. Nobody here with it: `No::Account` / `channel.ErrNoAccount`.
-- **The rules stay here.** Whoever sits at an open session at idp may be a thief: what guards an account cannot be switched off, there as little as here. `No::Allowed("…")` /
-   `channel.NotAllowed("…")` says why, in the words of the program. What always comes stands in `always`, in words, and not among the kinds.
+- **Whom it is about** is `account`, the `subject` of a person. Nobody here with it: `No::Account`.
+- **The rules stay here.** Whoever sits at an open session at idp may be a thief: what guards an account cannot be switched off, there as little as here. `No::Allowed("…")`
+   says why, in the words of the program. What always comes stands in `always`, in words, and not among the kinds.
 - **Words** are plain text of one line: a name up to 60 characters, a sentence up to 200. `language` says what the person reads; a program that does not speak it takes its own.
 - **Three seconds** for an answer, and several questions may come at once.
 - **It needs no open door.** The program calls idp, over HTTP/2 at its internal address. A proxy in between must let HTTP/2 through.
@@ -600,7 +598,7 @@ sequenceDiagram
 
 ## Tests
 
-Both packages bring a provider for tests, a real server that misbehaves on request: `oidctest` in Go, the feature `testing` in Rust.
+The feature `testing` brings a provider for tests, a real server that misbehaves on request.
 Whoever comes is signed in at once, as `sub-1`, `ada@example.org`, as strongly as was asked for, unless the switches say otherwise. It takes every manifest and gives the roles that the test
 gives (`give("sub-1", ["editor"])`); on request it sends old rights, strange ones, another program's, or none. `line()` gives a line with a new pairing key;
 `forget`, `move_program` and the switches `register_says` and `answer_lost` are for what comes later. With the switch `may_ask` a program without a pairing key waits
@@ -610,9 +608,9 @@ It also announces who signs in, and tells of `end_session(person.session)`, `clo
 settings. The switches under `events` announce late, never, or somebody else, revoke before the callback, and sign events wrongly; `set_epoch`, `close_stream` and
 `end_tokens` are for what idp does over time.
 
-Somebody whom the watch has never heard of counts as closed, also for a key: a test in which nobody signs in first calls `OpenAccount` / `open_account`.
+Somebody whom the watch has never heard of counts as closed, also for a key: a test in which nobody signs in first calls `open_account`.
 
-It takes the password `PASSWORD` / `oidctest.Password` for `ada@example.org`, until `set_password` or the program changes it, and says yes to every move and every separation. `said("/oauth/challenge")`,
+It takes the password `PASSWORD` for `ada@example.org`, until `set_password` or the program changes it, and says yes to every move and every separation. `said("/oauth/challenge")`,
 `said("/authorize")` and so on are what the program sent last, `compared()` what it told of itself. The switches: `redirect_to_web` sends people on to the browser, `code_for_another` gives the
 code of somebody else, `challenge_says`, `password_says` and `push_says` say anything instead (`slow_down`, `weak_password`, `unauthorized_client`, a word that nobody knows), `claims`
 with `idp_purpose` leaves the purpose out or sends a wrong one, and `answer` with `access_denied` is the person's no.
@@ -620,7 +618,7 @@ with `idp_purpose` leaves the purpose out or sends a wrong one, and `answer` wit
 It makes keys for agents and scripts: `make_key` returns the text of one, `connect` what an app gets, `new_secret` gives another text and keeps the one before for a while, `end_key` ends it at once.
 `used()` are those that the program has told of. The switch `format_1` is an idp that knows no keys yet.
 
-Other programs come for themselves: `give_program("digest", ["reader"])` / `GiveProgram`, and `proof("digest")` / `Proof` is what this one sends as `Authorization`, for one call. `connect_program_anew` gives it
+Other programs come for themselves: `give_program("digest", ["reader"])`, and `proof("digest")` is what this one sends as `Authorization`, for one call. `connect_program_anew` gives it
 another key, `take_program` takes its roles, and `programs_used()` are those that the program has told of.
 
-**Time:** `later(…)` / `Later` lets hours pass for every guard and every watch that asks it. To test 20 minutes or 25 hours without idp: the switch `silent`, then `later`.
+**Time:** `later(…)` lets hours pass for every guard and every watch that asks it. To test 20 minutes or 25 hours without idp: the switch `silent`, then `later`.

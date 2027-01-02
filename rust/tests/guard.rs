@@ -1,5 +1,4 @@
-//! The cases of `cases/guard.json`, which the Go module passes as well, and
-//! what a guard does over time.
+//! The cases of `cases/guard.json`, and what a guard does over time.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

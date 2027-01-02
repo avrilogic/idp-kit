@@ -1,4 +1,4 @@
-//! The questions of `cases/rights.json`, which the Go module answers as well.
+//! The questions of `cases/rights.json`.
 
 mod asked;
 

@@ -1,6 +1,11 @@
 # Changelog
 
-What each version of idp-kit brings, for Go and Rust alike. What the numbers mean: [docu/publishing.md](docu/publishing.md#versions).
+What each version of idp-kit brings. What the numbers mean: [docu/publishing.md](docu/publishing.md#versions).
+
+## Unreleased
+
+- **No more Go.** 1.6.0 is the last version of the module for Go. It goes on working and can still be fetched, and its code is at the tag `go/v1.6.0`, but nobody looks after it any more.
+  For Rust nothing changes
 
 ## 1.6.0 — 2026-12-31
 

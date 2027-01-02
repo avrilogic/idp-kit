@@ -522,7 +522,7 @@ async fn a_program_that_is_slow_or_breaks() {
 }
 
 #[test]
-fn both_languages_take_the_same_time() {
+fn the_usual_times() {
     let times = [USUAL.beat, USUAL.silence, USUAL.answer, USUAL.older];
     assert_eq!(times.map(|t| t.as_secs()), [20, 60, 3, 600]);
 }

@@ -278,8 +278,7 @@ fn the_cases() {
     assert!(different.is_empty(), "{different:#?}");
 }
 
-/// Made up by chance. The first of them are kept in a file that the Go module
-/// answers as well.
+/// Made up by chance. The first of them are kept in a file, for tests without Cedar.
 /// After a change of what is right: `UPDATE=1 cargo test -p against-cedar`.
 #[test]
 fn ten_thousand_by_chance() {

@@ -1,11 +1,11 @@
 # Publishing
 
-Both packages are in the registries of the Gitea at `code.jeanavril.com`, which answer everybody, without an account. They are not on crates.io.
+`idp-kit` and `idp-rights`, on which it rests, are in the registry of the Gitea at `code.jeanavril.com`, which answers everybody, without an account. They are not on crates.io.
 They move together: same version, same day, and only on Jean's word. Releases: see the tags and [CHANGELOG.md](../CHANGELOG.md).
 
 ## Versions
 
-[Semantic Versioning](https://semver.org), since 1.0.0. What a program relies on is the public API of both packages, the lines for the log (they are the same in both languages),
+[Semantic Versioning](https://semver.org), since 1.0.0. What a program relies on is the public API of both, the lines for the log,
 and that a store reads what an earlier version has kept.
 
 | | When |
@@ -18,14 +18,7 @@ Which idp a version needs is in the changelog. The kit's number and idp's are in
 
 ## Fetching
 
-**Go.** The variables are needed only to download; `go.sum` holds the checksum.
-
-```sh
-GOPROXY=https://code.jeanavril.com/api/packages/jean/go,https://proxy.golang.org,direct \
-GONOSUMDB=code.jeanavril.com go get code.jeanavril.com/jean/idp-kit/go@v1.6.0
-```
-
-**Rust.** `.cargo/config.toml` of the project:
+`.cargo/config.toml` of the project:
 
 ```toml
 [registries.gitea]
@@ -41,9 +34,9 @@ idp-kit = { version = "1", registry = "gitea" }
 
 CI is green, `rust/Cargo.toml` has the version. The token needs `write:package`.
 
-| | |
-|---|---|
-| Go | zip of `go/` made with `CreateFromDir` of `golang.org/x/mod/zip`, `PUT` to `/api/packages/jean/go/upload`, tag `go/vX.Y.Z` |
-| Rust | first `idp-rights`, on which the kit rests: `cargo publish -p idp-rights --registry gitea` in `rust/`, then the same with `-p idp-kit`; `CARGO_REGISTRIES_GITEA_TOKEN="Bearer …"` in the environment; on Windows from PowerShell |
+First `idp-rights`: `cargo publish -p idp-rights --registry gitea` in `rust/`, then the same with `-p idp-kit`; `CARGO_REGISTRIES_GITEA_TOKEN="Bearer …"` in the environment; on
+Windows from PowerShell. Tag `vX.Y.Z`.
 
 A version that is out is never changed; a mistake becomes the next one.
+
+The module for Go was published up to 1.6.0 (`code.jeanavril.com/jean/idp-kit/go`, tags `go/v…`). Those versions stay in the registry.

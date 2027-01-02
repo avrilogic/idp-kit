@@ -1,4 +1,4 @@
-//! The cases of `cases/`, which the Go module passes as well.
+//! The cases of `cases/`.
 
 use std::collections::BTreeMap;
 use std::fs;

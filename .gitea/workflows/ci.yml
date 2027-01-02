@@ -1,5 +1,4 @@
-# The checks of CLAUDE.md. Runs on the local Gitea's runner, one job at a time,
-# so both languages share one.
+# The checks of CLAUDE.md, on the local Gitea's runner.
 name: CI
 
 on:
@@ -9,30 +8,16 @@ on:
   pull_request:
 
 env:
-  GO_VERSION: '1.27.5'
-  GOTOOLCHAIN: local
-  GOFLAGS: -buildvcs=false
   RUST_VERSION: '1.100.1'
   CARGO_TERM_COLOR: never
 
 jobs:
   test:
-    name: Go and Rust
+    name: Tests
     runs-on: ubuntu-latest
     container: node:26-bookworm
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: go/go.sum
-      - name: Go
-        working-directory: go
-        run: |
-          out=$(gofmt -l .)
-          if [ -n "$out" ]; then echo "::error::gofmt needed:"; echo "$out"; exit 1; fi
-          go vet ./...
-          go test -count=1 ./...
       - name: Install Rust
         run: |
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
@@ -44,7 +29,7 @@ jobs:
             ~/.cargo/registry
             rust/target
           key: cargo-${{ env.RUST_VERSION }}-${{ hashFiles('rust/Cargo.lock') }}
-      - name: Rust
+      - name: Format, clippy and tests
         working-directory: rust
         run: |
           cargo fmt --all --check
